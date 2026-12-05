@@ -33,7 +33,7 @@ import type { GeoJsonLineGeometry } from "./geojson";
    the municipality ledger's tab, or the ridden lines' tab. The
    スポット tab joined the shared map in the unification
    (subtask 1460); before that only the two record tabs shared it. */
-export type RecordMapVariant = "spots" | "municipalities" | "lines";
+export type RecordMapVariant = "spots" | "municipalities" | "lines" | "diary";
 
 export type LayerPaintOp = { layer: string; name: string; value: unknown };
 export type LayerLayoutOp = { layer: string; name: string; value: unknown };
@@ -82,6 +82,7 @@ export function variantPaintOps(variant: RecordMapVariant): {
   const municipalitiesHero = variant === "municipalities";
   const linesHero = variant === "lines";
   const spotsHero = variant === "spots";
+  const diary = variant === "diary";
   return {
     paint: [
       /* Municipality fills + point circles. */
@@ -177,8 +178,15 @@ export function variantPaintOps(variant: RecordMapVariant): {
       {
         layer: "ghost-spots-circle",
         name: "visibility",
-        value: spotsHero ? "none" : "visible",
+        value: spotsHero || diary ? "none" : "visible",
       },
+      ...[
+        "visited-areas-fill", "visited-areas-outline", "visited-fill-circle",
+        "visited-lines-casing", "visited-lines-color", "visited-lines-unknown",
+        "visited-focus-fill", "visited-focus-fill-only", "visited-focus-outline", "visited-focus-circle",
+        "visited-focus-outer-outline", "designated-city-focus-wards-outline",
+        "visited-line-focus-halo", "visited-line-focus-casing", "visited-line-focus-color",
+      ].map((layer) => ({ layer, name: "visibility", value: diary ? "none" : "visible" })),
     ],
   };
 }
@@ -688,7 +696,7 @@ export function shouldSkipSpotRemount(
   variant: RecordMapVariant,
   hasLiveMap: boolean,
 ): boolean {
-  if (!lastKeys || !hasLiveMap || variant !== "spots") return false;
+  if (!lastKeys || !hasLiveMap || (variant !== "spots" && variant !== "diary")) return false;
   const recordDataChanged =
     lastKeys.placesKey !== nextKeys.placesKey ||
     lastKeys.riddenLinesKey !== nextKeys.riddenLinesKey;
@@ -769,7 +777,7 @@ export function mapPaneBlockRendered(
   totalVisited: number,
   hasRiddenLines: boolean,
 ): boolean {
-  return variant === "spots" || totalVisited > 0 || hasRiddenLines;
+  return variant === "spots" || variant === "diary" || totalVisited > 0 || hasRiddenLines;
 }
 
 /* The ledger row a tap on a painted municipality shape belongs

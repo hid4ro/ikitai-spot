@@ -5,7 +5,7 @@
 // stored here verbatim), or from manual entry. Nothing is seeded.
 
 import { defineAction, z, type ActionsModule } from "@hatch/space-sdk";
-import { and, asc, count, desc, eq, exists, inArray, isNotNull, isNull, like, notExists, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, gte, inArray, isNotNull, isNull, like, lt, lte, notExists, notInArray, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import {
   blockById,
@@ -30,6 +30,7 @@ import {
   type RideState,
   type ServiceLinkSource,
 } from "../../shared/service-master";
+import { diaryDateOffset, diaryDateSchema, diaryEntrySchema, diaryModeMinutes, diaryModeTimes, diaryStatus, saveDiarySchema } from "../../shared/diary";
 import * as schema from "./schema";
 
 const rideStateSchema = z.enum(["unknown", "partial", "full"]);
@@ -557,6 +558,78 @@ function normalizeList(value: string | null | undefined): string {
 }
 
 export const Actions = {
+  listDiaryDays: defineAction({
+    description: "Lists up to 30 diary days with total minutes per transport mode for the Space owner.",
+    request: z.object({ through: diaryDateSchema.optional() }),
+    response: z.object({ days: z.array(z.object({ date: diaryDateSchema, status: diaryStatus, modeMinutes: diaryModeTimes })).nullable() }),
+    async handler(ctx, { through }) {
+      if (!ctx.viewer?.isOwner) return { days: null };
+      const { diaryEntries } = schema;
+      const days = await ctx.db<typeof schema>()
+        .select({ date: diaryEntries.date, status: diaryEntries.status, modeMinutes: diaryEntries.modeMinutes })
+        .from(diaryEntries)
+        .where(through ? and(gte(diaryEntries.date, diaryDateOffset(through, -29)), lte(diaryEntries.date, through)) : undefined)
+        .orderBy(desc(diaryEntries.date))
+        .limit(30);
+      return { days };
+    },
+  }),
+
+  getDiary: defineAction({
+    description: "Reads the Space owner's automatic diary and its movement labels for one date.",
+    request: z.object({ date: diaryDateSchema }),
+    response: z.object({ entry: diaryEntrySchema.nullable() }),
+    async handler(ctx, { date }) {
+      if (!ctx.viewer?.isOwner) return { entry: null };
+      const db = ctx.db<typeof schema>();
+      const { date: diaryDate, generatedAt, status, coverage, markdown, digest, firsts, items } = schema.diaryEntries;
+      const [entry] = await db
+        .select({ date: diaryDate, generatedAt, status, coverage, markdown, digest, firsts, items })
+        .from(schema.diaryEntries)
+        .where(eq(schema.diaryEntries.date, date));
+      if (!entry || entry.status === "failed") return { entry: entry ?? null };
+
+      // The spot ledger uses calendar days, like the other seen_* ledgers.
+      const { spots } = schema;
+      const visits = await db.select({ id: spots.id, name: spots.name })
+        .from(spots)
+        .where(and(
+          eq(spots.visited, 1),
+          gte(spots.visitedAt, new Date(date + "T00:00:00+09:00")),
+          lt(spots.visitedAt, new Date(diaryDateOffset(date, 1) + "T00:00:00+09:00")),
+        ))
+        .orderBy(asc(spots.visitedAt))
+        .limit(200);
+      const knownSpots = new Set(entry.firsts.filter((record) => record.kind === "spot").map(({ refId }) => refId));
+      const firstVisits = visits.filter(({ id }) => !knownSpots.has(String(id)))
+        .map(({ id, name }) => ({ kind: "spot" as const, label: name.slice(0, 200), refId: String(id) }));
+      return { entry: { ...entry, firsts: [...entry.firsts, ...firstVisits].slice(0, 200) } };
+    },
+  }),
+
+  saveDiary: defineAction({
+    description: "Imports the Space owner's generated diary JSON. Re-imports update the same date. A Markdown-only import keeps the timeline.",
+    request: saveDiarySchema,
+    response: okResponse,
+    async handler(ctx, { date, generatedAt, status = "ok", coverage, markdown, digest, firsts, items }) {
+      if (!ctx.viewer?.isOwner) throw new Error("日記を取り込めるのはスペースのオーナーだけです");
+      const content = {
+        markdown, status,
+        ...(generatedAt === undefined ? {} : { generatedAt }),
+        ...(coverage === undefined ? {} : { coverage }),
+        ...(digest === undefined ? {} : { digest }),
+        ...(firsts === undefined ? {} : { firsts }),
+        ...(items === undefined ? {} : { items, modeMinutes: diaryModeMinutes(items) }),
+      };
+      await ctx.db<typeof schema>()
+        .insert(schema.diaryEntries)
+        .values({ date, ...content })
+        .onConflictDoUpdate({ target: schema.diaryEntries.date, set: content });
+      ctx.invalidateQueries();
+      return { ok: true as const };
+    },
+  }),
+
   getStats: defineAction({
     description:
       "Returns spot totals: all spots, visited count, remaining count, and how many have coordinates for proximity checks.",
