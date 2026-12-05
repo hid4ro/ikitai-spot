@@ -72,6 +72,8 @@ export type MapLibreLike = {
     cb: (e: { point?: unknown; lngLat?: { lng: number; lat: number } }) => void,
   ) => void;
   getCenter: () => { lng: number; lat: number };
+  unproject?: (point: [number, number]) => { lng: number; lat: number };
+  off?: (event: string, callback: () => void) => void;
   /* The map canvas element; the distribution map flips its cursor to
      a pointer while the reader hovers a dot. */
   getCanvas: () => { style: { cursor: string } };

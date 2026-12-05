@@ -35,7 +35,7 @@ import { shortDate } from "./diary-view";
 import type { DiaryFirst } from "../../shared/diary";
 import { mountPlaceListMap } from "./map-helpers.mjs";
 import type { MapLibreLike, PlaceListMapHandle } from "./map-helpers.mjs";
-import type { GeoJsonGeometry } from "./geojson";
+import type { GeoJsonGeometry, GeoJsonLineGeometry } from "./geojson";
 import {
   ensureBoundaryManifest,
   ensurePrefectureBorders,
@@ -2698,7 +2698,7 @@ function ghostSpotFeatures(
     .filter((p) => !p.visited)
     .map((p) => ({
       type: "Feature" as const,
-      properties: { id: p.id },
+      properties: { id: p.id, visited: p.visited },
       geometry: { type: "Point" as const, coordinates: [p.lng, p.lat] as [number, number] },
     }));
 }
@@ -3028,6 +3028,37 @@ function clearFocusGeometry(map: MapLibreLike) {
   map.getSource(FOCUS_OUTLINE_SOURCE_ID)?.setData(EMPTY_FOCUS_DATA);
 }
 
+// Clip a track segment against the four sides of the visible map.
+function trackIntersectsViewport(
+  geometry: GeoJsonLineGeometry,
+  west: number, south: number, east: number, north: number,
+): boolean {
+  const paths = geometry.coordinates;
+  return paths.some((path) => path.some(([x, y], index) => {
+    if (x >= west && x <= east && y >= south && y <= north) return true;
+    const previous = path[index - 1];
+    if (!previous) return false;
+    const dx = x - previous[0];
+    const dy = y - previous[1];
+    let entry = 0;
+    let exit = 1;
+    for (const [direction, distance] of [
+      [-dx, previous[0] - west], [dx, east - previous[0]],
+      [-dy, previous[1] - south], [dy, north - previous[1]],
+    ] as const) {
+      if (direction === 0) {
+        if (distance < 0) return false;
+      } else if (direction < 0) {
+        entry = Math.max(entry, distance / direction);
+      } else {
+        exit = Math.min(exit, distance / direction);
+      }
+      if (entry > exit) return false;
+    }
+    return true;
+  }));
+}
+
 function VisitedMapSection({
   active,
   variant,
@@ -3040,6 +3071,9 @@ function VisitedMapSection({
   search,
   centerGetterRef,
   onSpotTap,
+  spotSelection,
+  onClearSpot,
+  spotCallout,
   fullscreen,
   onToggleFullscreen,
   sheetLevel,
@@ -3123,6 +3157,9 @@ function VisitedMapSection({
      handler the map stays display-only. (Moved from SpotListMap
      with the map.) */
   onSpotTap?: (point: SpotMapPoint) => void;
+  spotSelection: { id: number; lng?: number | null; lat?: number | null; center: boolean } | null;
+  onClearSpot: () => void;
+  spotCallout: ReactNode;
   /* Content rendered below the map pane, inside the same grid div
      (review round 1, finding 3): App passes the スポット tab's
      list and controls here, so the sticky map pane's parent spans
@@ -3281,7 +3318,7 @@ function VisitedMapSection({
     type: "FeatureCollection",
     features: pts.map((p) => ({
       type: "Feature",
-      properties: { id: p.id },
+      properties: { id: p.id, visited: p.visited },
       geometry: { type: "Point", coordinates: [p.lng, p.lat] },
     })),
   });
@@ -6409,6 +6446,22 @@ function VisitedMapSection({
      map's focus listeners (tap-guard.ts). The handler only acts while
      the スポット tab is showing; on the record tabs the same
      click is the focus listeners' to handle. */
+  const clearSpotRef = useRef(onClearSpot);
+  clearSpotRef.current = onClearSpot;
+  useEffect(() => {
+    const map = liveMapRef.current;
+    if (!map || variant !== "spots" || !map.getLayer("list-spot-points-circle")) return;
+    const selected = ["==", ["get", "id"], spotSelection?.id ?? -1];
+    const signal = getComputedStyle(document.documentElement).getPropertyValue("--signal").trim();
+    map.setPaintProperty("list-spot-points-circle", "circle-color", ["case", ["get", "visited"], "#64748b", signal]);
+    map.setPaintProperty("list-spot-points-circle", "circle-opacity", ["case", selected, 1, ["case", ["get", "visited"], .7, 1]]);
+    map.setPaintProperty("list-spot-points-circle", "circle-stroke-color", "#fff");
+    map.setPaintProperty("list-spot-points-circle", "circle-stroke-width", ["case", ["get", "visited"], 0, 2.5]);
+    map.setPaintProperty("list-spot-points-circle", "circle-radius", ["case", selected, 10, ["case", ["get", "visited"], 6, 8]]);
+    if (spotSelection?.center && spotSelection.lng != null && spotSelection.lat != null) {
+      map.flyTo({ center: [spotSelection.lng, spotSelection.lat], zoom: 12, duration: 600 });
+    }
+  }, [spotSelection, variant, mapReady, theme]);
   const onSpotTapRef = useRef(onSpotTap);
   onSpotTapRef.current = onSpotTap;
   const spotTapListenerMapRef = useRef<MapLibreLike | null>(null);
@@ -6476,6 +6529,7 @@ function VisitedMapSection({
           if (!best || d2 < best.d2) best = { point, d2 };
         }
         if (best) handler(best.point);
+        else clearSpotRef.current();
       } catch {
         /* a failed hit test simply selects nothing */
       }
@@ -6771,7 +6825,6 @@ function VisitedMapSection({
      controls carry data-map-no-fly and never reach here (they
      are separate buttons, checked in RiddenLinesBlock). */
   const focusRiddenLine = (line: RiddenLine) => {
-    if (resolveRiddenService(line).needsReview) return;
     /* The two focuses are mutually exclusive: clear the
        municipality focus (state + geometry) without going through
        clearFocus, which would clear this line focus too. */
@@ -7310,6 +7363,69 @@ function VisitedMapSection({
     }
   }, [diaryFirst, mapReady, variant, municipalities, riddenQuery.data]);
 
+  const [nearbyUnridden, setNearbyUnridden] = useState<number | null>(null);
+  useEffect(() => {
+    const map = liveMapRef.current;
+    if (!map || !mapReady || variant !== "lines") return;
+    let frame = 0;
+    const redraw = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const canvas = mapContainerRef.current;
+        if (!canvas || !map.unproject) return;
+        const visibleHeight = Math.max(0, canvas.clientHeight - mapSheetHeightPx());
+        const corners = [[0, 0], [canvas.clientWidth, 0], [0, visibleHeight], [canvas.clientWidth, visibleHeight]]
+          .map(([x, y]) => map.unproject!([x!, y!]));
+        const west = Math.min(...corners.map((corner) => corner.lng));
+        const east = Math.max(...corners.map((corner) => corner.lng));
+        const south = Math.min(...corners.map((corner) => corner.lat));
+        const north = Math.max(...corners.map((corner) => corner.lat));
+        setNearbyUnridden(unriddenLineGroups.reduce((count, group) => count + group.lines.filter(({ key }) => {
+          const track = (RIDDEN_LINE_GEOMETRIES as unknown as LineGeometryMap)[key];
+          return track && trackIntersectsViewport(track.geometry, west, south, east, north);
+        }).length, 0));
+      });
+    };
+    redraw();
+    map.on("move", redraw);
+    map.on("resize", redraw);
+    stageRef.current?.addEventListener("transitionend", redraw);
+    const stage = stageRef.current;
+    return () => {
+      map.off?.("move", redraw);
+      map.off?.("resize", redraw);
+      stage?.removeEventListener("transitionend", redraw);
+      cancelAnimationFrame(frame);
+    };
+  }, [mapReady, variant, unriddenLineGroups, sheetLevel]);
+  const [legendOpen, setLegendOpen] = useState(false);
+  const [railView, setRailView] = useState<"ridden" | "unridden" | "operators">("ridden");
+  const [reviewRequest, setReviewRequest] = useState<{ id: number } | null>(null);
+  useEffect(() => {
+    if (focusedUnriddenLineKey) setRailView("unridden");
+    else if (focusedLineId !== null) setRailView("ridden");
+  }, [focusedUnriddenLineKey, focusedLineId]);
+
+  const currentTown = useMemo(() => deviceLoc ? findMunicipalityAt(deviceLoc.lat, deviceLoc.lng, municipalities) : null,
+    [deviceLoc, municipalities, boundaryVersion]);
+  const nearbyTowns = useMemo(() => {
+    if (variant !== "municipalities" || !deviceLoc) return [];
+    return unvisitedPrefectureGroups.flatMap(({ rows }) => rows).flatMap((town) => {
+      const bounds = geometryBounds(town.geometry);
+      if (!bounds) return [];
+      const [[west, south], [east, north]] = bounds;
+      return [{ town, km: haversineKm(deviceLoc, { lng: (west + east) / 2, lat: (south + north) / 2 }) }];
+    }).sort((a, b) => a.km - b.km).slice(0, 5);
+  }, [variant, deviceLoc, unvisitedPrefectureGroups]);
+  const currentTownRecord = municipalities.find((town) => town.prefecture === currentTown?.prefecture && town.name === currentTown?.name);
+  const nearestSpot = deviceLoc ? allSpotPoints.filter((spot) => !spot.visited).reduce<number | null>((nearest, spot) => {
+    const km = haversineKm(deviceLoc, spot);
+    return nearest === null ? km : Math.min(nearest, km);
+  }, null) : null;
+  const focusedTown = municipalities.find((town) => town.id === focusedId);
+  const focusedLine = riddenQuery.data?.lines.find((line) => line.id === focusedLineId);
+  const focusedUnridden = unriddenLineGroups.flatMap((group) => group.lines).find((line) => line.key === focusedUnriddenLineKey);
   const stageRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -7393,6 +7509,25 @@ function VisitedMapSection({
       {document.getElementById("menu-line-stat") && createPortal(<><b>{networkRiddenKmText}</b>路線km</>, document.getElementById("menu-line-stat")!)}
       <div className="map-stage-map">
           {menuControl}
+          {variant === "spots" && <div className="map-stage-here">
+            {nearestSpot === null ? "位置を取り直すと近い順に並びます" :
+              <><b>{currentTown?.name}</b><span>行きたい所まで あと{formatDistanceKm(nearestSpot)}</span></>}
+          </div>}
+          {variant === "municipalities" && currentTown && <div className="map-stage-here">
+            <button type="button" aria-label="今いる市区町村に合わせる" onClick={() => void frameCurrentMunicipality(true)}>
+              <b>{currentTown.name}</b> {currentTownRecord ? `は記録済み　${currentTownRecord.visitedOn}から` : "はまだです"}
+            </button>
+            {!currentTownRecord && <button type="button" onClick={() => {
+              setVName(currentTown.name);
+              setVPrefecture(currentTown.prefecture);
+              setShowVisitedForm(true);
+              if (sheetLevel === 0) onSheetLevel(1);
+            }}>記録する</button>}
+          </div>}
+          {variant === "lines" && <div className="map-stage-here">
+            <b>{currentTown?.name}</b><span>近くでまだ乗っていない路線 {nearbyUnridden ?? "—"}</span>
+          </div>}
+
           {!mapFailed && showMapPane && (
             <div className="relative h-full">
               <div
@@ -7569,6 +7704,95 @@ function VisitedMapSection({
           )}
           <div className="map-stage-controls">
             {mapControls}
+            {variant === "spots" && spotCallout}
+            {variant === "municipalities" && (focusedTown || tappedMunicipality?.kind === "unvisited") &&
+              <div className="map-stage-callout">
+                <b>{focusedTown?.name ?? (tappedMunicipality?.kind === "unvisited" && tappedMunicipality.name)}</b>
+                <small>{focusedTown ? "記録済み" : "まだ訪問していません"}</small>
+                {!focusedTown && tappedMunicipality?.kind === "unvisited" && <button className="map-stage-action" type="button" onClick={() => {
+                  setVName(tappedMunicipality.name);
+                  setVPrefecture(tappedMunicipality.prefecture);
+                  setShowVisitedForm(true);
+                  if (sheetLevel === 0) onSheetLevel(1);
+                }}>記録する</button>}
+                <button className="map-stage-close" type="button" aria-label="閉じる" onClick={clearFocus}>×</button>
+              </div>}
+            {variant === "lines" && (focusedLine || focusedUnridden) &&
+              <div className="map-stage-callout">
+                <b>{focusedLine?.name ?? focusedUnridden?.name}</b>
+                <small>{(focusedLine ? usableRiddenService(focusedLine)?.operator : null) ?? focusedUnridden?.operator}</small>
+                {focusedLine && isRiddenServiceLinkReviewable(focusedLine) &&
+                  <button className="map-stage-action" type="button" onClick={() => {
+                    if (sheetLevel === 0) onSheetLevel(1);
+                    setRailView("ridden");
+                    setLinesExpanded(true);
+                    setReviewRequest({ id: focusedLine.id });
+                  }}>{resolveRiddenService(focusedLine).needsReview ? "連携を確認する" : "連携を確認し直す"}</button>}
+                <button className="map-stage-close" type="button" aria-label="閉じる" onClick={clearLineFocus}>×</button>
+              </div>}
+            {legendOpen && ledgerTab && <div className="map-stage-legend-panel">{legendOpen && (variant === "municipalities" ? (
+            /* Border legend: the map's line hierarchy (prefecture
+                borders strongest, then municipality boundaries,
+                ward borders dashed and lightest) is not
+                self-evident from the shapes alone, so the swatches
+                sit with the stats under the map. */
+            <div
+              className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--dim)]"
+              aria-label="地図の境界線の凡例"
+            >
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden className="inline-block h-0 w-6 border-t-[3px] border-[#334155]" />
+                都道府県境
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden className="inline-block h-0 w-6 border-t-2 border-[#64748b]" />
+                市区町村境（未訪問）
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden className="inline-block h-0 w-6 border-t-2 border-[#14532d]" />
+                訪問済みの境
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden className="inline-block h-0 w-6 border-t-2 border-dashed border-[#94a3b8]" />
+                政令市の区境
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden className="inline-block h-0 w-6 border-t-2 border-[#ea580c]" />
+                選択中
+              </span>
+            </div>
+            ) : (
+            /* Line legend: ridden sections are solid in each
+                service's own color (hence the multi-color swatch)
+                over a white casing; the unridden remainder is the
+                same colors at a whisper (the ghost) — except the
+                FOCUSED line's remainder, which rises to a midway
+                strength so its unridden stretches stand out from
+                the other lines' (subtask 1589). A focused line
+                keeps its own color, so there is no orange
+                選択中 item here — that swatch is the municipality
+                focus, on the other tab's legend. */
+            <div
+              className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--dim)]"
+              aria-label="地図の路線の凡例"
+            >
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden className="inline-block h-[3px] w-6 rounded-full bg-[linear-gradient(90deg,#e60012,#f39800,#009944,#0284c7)]" />
+                乗った区間（路線ごとの色）
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden className="inline-block h-[2px] w-6 rounded-full bg-[linear-gradient(90deg,#e60012,#f39800,#009944,#0284c7)] opacity-60" />
+                選択中の路線の乗っていない区間
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden className="inline-block h-0 w-6 border-t-2 border-[#64748b] opacity-40" />
+                乗っていない区間・区間不明（薄く表示）
+              </span>
+            </div>
+            ))}</div>}
+            {ledgerTab && <button type="button" className="map-stage-legend" aria-expanded={legendOpen}
+              onClick={() => setLegendOpen((value) => !value)}>凡例</button>}
+
             <button type="button" className="map-stage-fab map-stage-locate"
               aria-label="Pixelの位置を取り直す" title="Pixelの位置を取り直す" disabled={retakeBusy || spotSortPending}
               onClick={() => retakeSpotSort ? retakeSpotSort() : void retakeDeviceLocation()}>
@@ -7576,6 +7800,17 @@ function VisitedMapSection({
                 <circle cx="12" cy="12" r="7" /><path d="M12 2v3m0 14v3M2 12h3m14 0h3" />
               </svg>
             </button>
+              {retakeNotice && (
+                <p className="map-stage-legend-panel" role="alert">
+                  {retakeNotice.kind === "stale"
+                    ? `Pixelの位置が古いため（${new Date(retakeNotice.at).toLocaleString("ja-JP")}に取得）、地図は移動していません。`
+                    : retakeNotice.kind === "error"
+                      ? "Pixelの位置を確認できませんでした。地図は移動していません。"
+                      : "Pixelの位置がまだ保存されていません。地図は移動していません。"}
+                  {deviceLoc &&
+                    `表示中のマーカーは前回取得した位置（${deviceAgeMinutes(deviceLoc.capturedAtMs)}分前）です。`}
+                </p>
+              )}
             <MapFullscreenButton fullscreen={fullscreen} onToggle={onToggleFullscreen} />
           </div>
       </div>
@@ -7641,17 +7876,6 @@ function VisitedMapSection({
                 {locBusy ? "確認中…" : "今いる市区町村に合わせる"}
               </button>
               )}
-              {retakeNotice && (
-                <p className="basis-full text-xs text-[var(--dim)]" role="alert">
-                  {retakeNotice.kind === "stale"
-                    ? `Pixelの位置が古いため（${new Date(retakeNotice.at).toLocaleString("ja-JP")}に取得）、地図は移動していません。`
-                    : retakeNotice.kind === "error"
-                      ? "Pixelの位置を確認できませんでした。地図は移動していません。"
-                      : "Pixelの位置がまだ保存されていません。地図は移動していません。"}
-                  {deviceLoc &&
-                    `表示中のマーカーは前回取得した位置（${deviceAgeMinutes(deviceLoc.capturedAtMs)}分前）です。`}
-                </p>
-              )}
               {/* Tapped municipality name: a tap on an unvisited
                   blank area names the place here (its boundary is
                   highlighted orange on the map, same as a visited
@@ -7689,101 +7913,44 @@ function VisitedMapSection({
                 legend underneath is split per tab too (subtask
                 1564): each tab explains its own hero family's
                 paint, not the other family's. */}
-            {variant === "municipalities" && prefectures.length > 0 && (
-              <p className="text-sm">
-                {prefectures.map((p) => `${p.name} ${p.total}`).join(" ・ ")}
-              </p>
-            )}
-            <p className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-sm">
-              {variant === "municipalities" && (
-                <span>
-                  市区町村 {totalVisited.toLocaleString()} /{" "}
-                  {JAPAN_MUNICIPALITY_TOTAL.toLocaleString()}（{municipalityProgressPct}%）
-                </span>
-              )}
-              {variant === "lines" && (
-                <span>
-                  路線 {networkRiddenKmText} /{" "}
-                  {JAPAN_LINE_TOTAL_KM.toLocaleString()}km（{lineProgressPct}%）
-                </span>
-              )}
-            </p>
-            {variant === "lines" && (
-              <p className="mt-1 text-xs text-[var(--dim)]">
-                路線は乗った区間の距離です。分母は全国の全路線の総延長（国土数値情報の形状から計算・26,903.9km）で、区間が分からない記録は薄い線で描き、距離には数えません
-              </p>
-            )}
-            {/* Legend, split per tab (subtask 1564): one shared
-                legend used to sit under both record tabs, so the
-                路線 tab explained borders its map only ghosts and
-                the 市区町村 tab carried a line item — the reader
-                reported it never changed with the tab. Each tab
-                now explains its own hero family's paint. The old
-                「乗った区間（区間不明は破線）」 item leaves with
-                the dashed-segment legend (the reader's rule for
-                the line paint: ridden = solid, unridden = thin,
-                no dashes). */}
-            {variant === "municipalities" ? (
-            /* Border legend: the map's line hierarchy (prefecture
-                borders strongest, then municipality boundaries,
-                ward borders dashed and lightest) is not
-                self-evident from the shapes alone, so the swatches
-                sit with the stats under the map. */
-            <div
-              className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--dim)]"
-              aria-label="地図の境界線の凡例"
-            >
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden className="inline-block h-0 w-6 border-t-[3px] border-[#334155]" />
-                都道府県境
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden className="inline-block h-0 w-6 border-t-2 border-[#64748b]" />
-                市区町村境（未訪問）
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden className="inline-block h-0 w-6 border-t-2 border-[#14532d]" />
-                訪問済みの境
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden className="inline-block h-0 w-6 border-t-2 border-dashed border-[#94a3b8]" />
-                政令市の区境
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden className="inline-block h-0 w-6 border-t-2 border-[#ea580c]" />
-                選択中
-              </span>
+            <div className="map-stage-summary">
+              <div>
+                <p>{variant === "municipalities" ? "行った市区町村" : "乗った距離"}</p>
+                <b>{variant === "municipalities" ? totalVisited.toLocaleString() : networkRiddenKmText}
+                  <small> / {variant === "municipalities" ? JAPAN_MUNICIPALITY_TOTAL.toLocaleString() : JAPAN_LINE_TOTAL_KM.toLocaleString() + "km"}</small>
+                </b>
+              </div>
+              <button type="button" className="map-stage-action" onClick={() => {
+                if (variant === "municipalities") setShowVisitedForm((value) => !value);
+                else document.getElementById("map-stage-rail-record")?.click();
+              }}>行程を記録</button>
             </div>
-            ) : (
-            /* Line legend: ridden sections are solid in each
-                service's own color (hence the multi-color swatch)
-                over a white casing; the unridden remainder is the
-                same colors at a whisper (the ghost) — except the
-                FOCUSED line's remainder, which rises to a midway
-                strength so its unridden stretches stand out from
-                the other lines' (subtask 1589). A focused line
-                keeps its own color, so there is no orange
-                選択中 item here — that swatch is the municipality
-                focus, on the other tab's legend. */
-            <div
-              className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--dim)]"
-              aria-label="地図の路線の凡例"
-            >
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden className="inline-block h-[3px] w-6 rounded-full bg-[linear-gradient(90deg,#e60012,#f39800,#009944,#0284c7)]" />
-                乗った区間（路線ごとの色）
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden className="inline-block h-[2px] w-6 rounded-full bg-[linear-gradient(90deg,#e60012,#f39800,#009944,#0284c7)] opacity-60" />
-                選択中の路線の乗っていない区間
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden className="inline-block h-0 w-6 border-t-2 border-[#64748b] opacity-40" />
-                乗っていない区間・区間不明（薄く表示）
-              </span>
+            <div className="map-stage-progress" aria-hidden="true">
+              <i style={{ width: `${variant === "municipalities" ? municipalityProgressPct : lineProgressPct}%` }} />
             </div>
-            )}
-            <div id="map-stage-charts"><ConquestCharts
+            {variant === "lines" && <details>
+              <summary>距離の数え方</summary>
+              <p className="text-xs text-[var(--dim)]">路線は乗った区間の距離です。分母は全国の全路線の総延長（国土数値情報の形状から計算・26,903.9km）で、区間が分からない記録は薄い線で描き、距離には数えません</p>
+            </details>}
+            {variant === "municipalities" && <>
+              <h3>近くのまだの所</h3>
+              {nearbyTowns.length ? <ul>{nearbyTowns.map(({ town, km }) =>
+                <li key={`${town.prefecture}|${town.name}`}>
+                  <button type="button" className="map-stage-card" onClick={() => focusUnvisitedMunicipality(town)}>
+                    <b>{town.name}</b><span className="map-stage-distance">{formatDistanceKm(km)}</span>
+                  </button>
+                </li>)}</ul> : <p>現在地から近い市区町村を確認できません</p>}
+              <h3>都道府県別</h3>
+            </>}
+            {variant === "lines" && <div className="map-stage-chips">
+              {([["ridden", "乗った"], ["unridden", "まだ"], ["operators", "事業者別"]] as const).map(([id, label]) =>
+                <button key={id} aria-pressed={railView === id} type="button" onClick={() => { setRailView(id); if (id === "ridden") setLinesExpanded(true); }}>{label}</button>)}
+              <button type="button" onClick={() => {
+                setRailView("unridden");
+                requestAnimationFrame(() => document.getElementById("unridden-line-search")?.focus());
+              }}>路線名・事業者名</button>
+            </div>}
+            <div id="map-stage-charts" hidden={variant === "lines" && railView !== "operators"}><ConquestCharts
               variant={variant}
               municipalities={municipalities}
               prefectures={prefectures}
@@ -8208,6 +8375,8 @@ function VisitedMapSection({
       {variant === "lines" && (
       <div className="xl:col-start-2 xl:row-start-1 xl:row-span-6">
         <RiddenLinesBlock
+          railView={railView}
+          reviewRequest={reviewRequest}
           lines={riddenQuery.data?.lines ?? []}
           totalLines={riddenQuery.data?.total ?? 0}
           linesPending={riddenQuery.isPending}
@@ -8245,6 +8414,8 @@ function VisitedMapSection({
 /* The ridden-lines collection shown under the fill map: lines the user
    rode and got a line-trivia delivery for, with the first-ride date. */
 function RiddenLinesBlock({
+  railView,
+  reviewRequest,
   lines,
   totalLines,
   linesPending,
@@ -8265,6 +8436,9 @@ function RiddenLinesBlock({
   focusedUnriddenLineKey,
   onUnriddenLineTap,
 }: {
+  railView: "ridden" | "unridden" | "operators";
+  reviewRequest: { id: number } | null;
+
   /* The ledger rows and their fetch state, owned by
      VisitedMapSection (integrated review round 1, medium): the
      block used to run its own useQuery on the same key, so a tab
@@ -8333,6 +8507,10 @@ function RiddenLinesBlock({
      needs them mounted — no bar tap or map tap scrolls to an
      unridden row. */
   const [unriddenExpanded, setUnriddenExpanded] = useState(false);
+  useEffect(() => {
+    if (railView === "unridden") setUnriddenExpanded(true);
+  }, [railView]);
+
   const [expandedUnriddenOperators, setExpandedUnriddenOperators] =
     useState<ReadonlySet<string>>(() => new Set());
   /* Search inside the まだ乗っていない路線 list (subtask
@@ -8499,6 +8677,15 @@ function RiddenLinesBlock({
   const [linkReviewLineId, setLinkReviewLineId] = useState<number | null>(null);
   const [linkReviewChoice, setLinkReviewChoice] = useState("");
   const [linkReviewMsg, setLinkReviewMsg] = useState<string | null>(null);
+  useEffect(() => {
+    const line = lines.find((entry) => entry.id === reviewRequest?.id);
+    if (!line) return;
+    setLinkReviewMsg(null);
+    setLinkReviewChoice(line.serviceId && serviceById(line.serviceId) ? line.serviceId : "");
+    setLinkReviewLineId(line.id);
+    requestAnimationFrame(() => document.getElementById(`map-stage-review-${line.id}`)?.scrollIntoView({ block: "nearest" }));
+  }, [reviewRequest]);
+
   const confirmLinkMutation = useMutation({
     mutationFn: async (args: { id: number; serviceId: string | null }) =>
       await api.confirmRiddenServiceLink(args),
@@ -8513,6 +8700,7 @@ function RiddenLinesBlock({
 
   return (
     <div className="mt-8">
+      <div hidden={railView !== "ridden"}>
       <button
         type="button"
         onClick={onToggleLines}
@@ -8552,7 +8740,7 @@ function RiddenLinesBlock({
       {linesExpanded && totalLines > 0 && (
         <div className="mt-3 space-y-4">
           {lineGroups.map((group) => {
-            const groupExpanded = expandedOperators.has(group.operator);
+            const groupExpanded = expandedOperators.has(group.operator) || group.rows.some((line) => line.id === focusedLineId);
             return (
             <div key={group.operator}>
               <h4>
@@ -8727,7 +8915,6 @@ function RiddenLinesBlock({
                 <button
                   type="button"
                   onClick={() => onLineTap(line)}
-                  disabled={needsReview}
                   aria-label={needsReview ? undefined : `${displayName}を地図で見る`}
                   className="min-w-0 flex-1 text-left enabled:cursor-pointer"
                 >
@@ -8881,25 +9068,8 @@ function RiddenLinesBlock({
                       系統の連携なし（確認済み）
                     </p>
                   )}
-                  {linkReviewLineId !== line.id && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLinkReviewMsg(null);
-                        setLinkReviewChoice(
-                          line.serviceId && serviceById(line.serviceId)
-                            ? line.serviceId
-                            : "",
-                        );
-                        setLinkReviewLineId(line.id);
-                      }}
-                      className="rounded-lg px-2 py-1 text-xs text-[var(--dim)] underline"
-                    >
-                      {needsReview ? "連携を確認する" : "連携を確認し直す"}
-                    </button>
-                  )}
                   {linkReviewLineId === line.id && (
-                    <div className="mt-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+                    <div id={`map-stage-review-${line.id}`} className="mt-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
                       <p className="text-xs text-[var(--dim)]">
                         以前の自動連携ルールでは、この記録がどの系統か確定できませんでした。実際に乗った系統を選んでください。記録された名前・区間・日付は変わりません。
                       </p>
@@ -9244,8 +9414,10 @@ function RiddenLinesBlock({
         <p className="mt-2 text-sm text-[var(--signal)]">{lineDeleteError}</p>
       )}
 
+      </div>
       <button
         type="button"
+        id="map-stage-rail-record"
         onClick={() => setShowLineForm((v) => !v)}
         aria-expanded={showLineForm}
         className="mt-3 w-full rounded-[var(--radius)] border border-[var(--accent)] px-4 py-2.5 font-medium text-[var(--accent)]"
@@ -9335,6 +9507,7 @@ function RiddenLinesBlock({
           would otherwise sit mounted (hidden) in the DOM, and
           unlike the ridden rows nothing needs them mounted — no
           bar tap or map tap scrolls to an unridden row. */}
+      <div hidden={railView !== "unridden"}>
       <div className="mt-8">
         <button
           type="button"
@@ -9451,6 +9624,7 @@ function RiddenLinesBlock({
             })}
           </div>
         )}
+      </div>
       </div>
     </div>
   );
@@ -10359,6 +10533,12 @@ export function App() {
      fetched by id first: the map's point payload truncates the memo
      at 200 chars and carries no visited_at, so it must never seed
      the detail (or, worse, an edit) itself. */
+  const [pickedSpot, setPickedSpot] = useState<{ id: number; name: string; note?: string | null; lat?: number | null; lng?: number | null; center: boolean } | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const chooseSpot = (spot: Omit<NonNullable<typeof pickedSpot>, "center">, center: boolean) => {
+    setPickedSpot({ ...spot, center });
+    requestAnimationFrame(() => rowRefs.current.get(spot.id)?.scrollIntoView({ block: "nearest" }));
+  };
   const openDetailFromMap = (point: Pick<SpotMapPoint, "id">) => {
     const onPage = pageSpots.find((s) => s.id === point.id);
     if (onPage) {
@@ -11023,7 +11203,14 @@ export function App() {
             tagFilter={tagFilter}
             search={search}
             centerGetterRef={spotMapCenterGetterRef}
-            onSpotTap={openDetailFromMap}
+            onSpotTap={(point) => chooseSpot(point, false)}
+            spotSelection={pickedSpot}
+            onClearSpot={() => setPickedSpot(null)}
+            spotCallout={pickedSpot && <div className="map-stage-callout">
+              <b>{pickedSpot.name}</b><small>{pickedSpot.note?.split("\n")[0] || "メモなし"}</small>
+              <button className="map-stage-action" type="button" onClick={() => openDetailFromMap(pickedSpot)}>スポット詳細</button>
+              <button className="map-stage-close" type="button" aria-label="閉じる" onClick={() => setPickedSpot(null)}>×</button>
+            </div>}
             fullscreen={mapFullscreen}
             onToggleFullscreen={toggleMapFullscreen}
             sheetLevel={sheetLevel}
@@ -11123,32 +11310,27 @@ export function App() {
                 </p>
               )}
 
-              {/* Subtask 450 — wide layout (2xl only): below the sticky
-                  map, the controls become a left rail and the list (+ the
-                  phase-3 detail pane) takes the right column. Below 2xl
-                  this wrapper is a plain div and everything stacks
-                  exactly as before; only classes arrange it, so the
-                  inputs never remount and focus, text, filters, and page
-                  survive resizes. Round-1 re-review fix: the rail is no
-                  longer sticky — with 34 tags it runs taller than the
-                  viewport, and the sticky pin left the lower tags
-                  unreachable even after 2500px of page scroll at
-                  1536×600; as a normal in-flow column the whole rail
-                  scrolls with the page. */}
-              <div className="2xl:grid 2xl:grid-cols-[20rem_minmax(0,1fr)] 2xl:items-start 2xl:gap-x-6">
-              {/* Management controls under the map, tidied into one
-                  compact stack (DOM order stays search → visit state →
-                  memo-only → sort → list → tags): the search box gets
-                  its own full-width row; the visit-state chips and the
-                  memo-only chip share one tighter row; the two selects
-                  sit side by side in a two-column grid at every width,
-                  each with its small label above it instead of a wide
-                  label + full-width select row; the tag label rides
-                  inline with its chips. Only classes arrange them — the
-                  inputs never remount, so focus, text, filters, and page
-                  survive resizes. */}
-              <div className="mt-3 space-y-2 2xl:col-start-1 2xl:row-span-2">
-                <div>
+              <div>
+              <div className="map-stage-summary">
+                <div><p>行ってみたい</p><b>{remaining.toLocaleString()}<small> / {total.toLocaleString()}件</small></b></div>
+                <button type="button" className="map-stage-action" onClick={() => {
+                  setShowAdd(false);
+                  setShowImport(false);
+                  setMenuPage("add");
+                  menuRef.current?.showModal();
+                }}>追加</button>
+              </div>
+              <div className="map-stage-chips">
+                <button type="button" aria-expanded={filterOpen} onClick={() => setFilterOpen((value) => !value)}>
+                  絞り込み {[filter !== "all", memoOnly, listFilter, tagFilter, search, sortChoice !== "default"].filter(Boolean).length}
+                </button>
+                <button type="button" aria-pressed={filter === "unvisited"} onClick={() => { setFilter(filter === "unvisited" ? "all" : "unvisited"); setPage(0); }}>未訪問</button>
+                <button type="button" aria-pressed={sortChoice !== "default"} onClick={() => selectSort(sortChoice === "default" ? "map" : "default")}>近い順</button>
+                {allTags.map((tag) => <button key={tag.name} type="button" aria-pressed={tagFilter === tag.name}
+                  onClick={() => { setTagFilter(tagFilter === tag.name ? null : tag.name); setPage(0); }}>{tag.name}（{tag.total}）</button>)}
+              </div>
+              <div className="map-stage-filters" data-open={filterOpen}>
+                <div className="map-stage-search">
                   <label htmlFor="spot-search" className="sr-only">スポットを検索</label>
                   <input
                     id="spot-search"
@@ -11159,6 +11341,7 @@ export function App() {
                   />
                 </div>
 
+                <div className="map-stage-filter-body">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <div className="flex gap-1.5" role="tablist" aria-label="訪問状態で絞り込む">
                   {(
@@ -11283,6 +11466,7 @@ export function App() {
                     )}
                   </div>
                 )}
+                </div>
               </div>
 
               {/* Distance-sort status (subtask 680): while a distance
@@ -11345,7 +11529,7 @@ export function App() {
                   in the right column of the wide layout (see above), so
                   the list keeps its detail pane beside it while the
                   controls sit in the left rail. */}
-              <div className="xl:grid xl:grid-cols-[minmax(0,1fr)_24rem] xl:items-start xl:gap-x-6 2xl:col-start-2 2xl:row-start-2">
+              <div className="min-w-0">
               <div className="min-w-0">
               {spotsQuery.isPending && <p className="mt-6 text-center text-sm text-[var(--dim)]">読み込み中…</p>}
               {spotsQuery.isError && (
@@ -11358,7 +11542,7 @@ export function App() {
                 <div className="mt-6 rounded-[var(--radius)] bg-[var(--surface)] p-6 text-center">
                   <p className="font-[family-name:var(--font-display)] text-lg font-bold">まだスポットがありません</p>
                   <p className="mt-2 text-sm text-[var(--dim)]">
-                    「その他」タブの「スポットを追加」か「取り込み」から登録を始められます。
+                    「追加」からスポットの登録や取り込みができます。
                   </p>
                 </div>
               )}
@@ -11372,7 +11556,7 @@ export function App() {
 
               <ul ref={listRef} className="mt-3 space-y-2">
                 {pageSpots.map((spot, index) => {
-                  const isSelected = selectedId === spot.id;
+                  const isSelected = pickedSpot?.id === spot.id;
                   /* Round-1 re-review fix: animate only the pinned
                      first-display ids, at their pinned position — a
                      row keeps its delay even if its page index shifts,
@@ -11411,8 +11595,8 @@ export function App() {
                           if (el) rowRefs.current.set(spot.id, el);
                           else rowRefs.current.delete(spot.id);
                         }}
-                        onClick={() => openDetail(spot, index)}
-                        className="block w-full text-left"
+                        onClick={() => isSelected ? openDetail(spot, index) : chooseSpot(spot, true)}
+                        className="map-stage-card w-full text-left"
                       >
                         <span className="block font-medium leading-snug">
                           {spot.visited && (
@@ -11430,7 +11614,7 @@ export function App() {
                               without coordinates carry none and sit at
                               the end of the distance order). */}
                           {typeof spot.distance_km === "number" && (
-                            <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 font-medium text-[var(--accent-ink)]">
+                            <span className="map-stage-distance">
                               {formatDistanceKm(spot.distance_km)}
                             </span>
                           )}
@@ -11438,11 +11622,7 @@ export function App() {
                             <span className="rounded-full bg-[var(--signal-bg)] px-2 py-0.5 font-medium text-[var(--signal)]">メモあり</span>
                           )}
                         </span>
-                        {spot.note && (
-                          <span className="mt-1.5 block whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text)]">
-                            {spot.note.length > 160 ? `${spot.note.slice(0, 160)}…` : spot.note}
-                          </span>
-                        )}
+                        <span className="map-stage-card-note">{spot.note?.trim() ? `「${spot.note.split("\n")[0]}」` : "メモなし"}</span>
                         {spot.address && (
                           <span className="mt-0.5 block truncate text-sm text-[var(--dim)]">{spot.address}</span>
                         )}
