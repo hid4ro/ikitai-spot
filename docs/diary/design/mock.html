@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>行きたいスポット通知の見本</title>
+<link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700;900&display=swap" rel="stylesheet">
+<style>
+/* 見本専用。値は spec.md の「トークン」と同じ。 */
+.light{--gap:#d7ded2;--bg:#f4f6f1;--surface:#fdfefb;--surface-alt:#e9efe4;--border:#d7ded2;--text:#1c2420;--dim:#68766b;--accent:#14532d;--accent-soft:#dcebdd;--accent-ink:#fff;--signal:#ea580c;--signal-bg:#fff1e7;
+  --land:#eef0e6;--land-2:#e3e8db;--water:#cfe0e6;--road:#ffffff;--boundary:#b9c3b4;--visited:rgb(22 163 74 / 28%);--visited-line:#16a34a;
+  --mode-train:#14532d;--mode-walk:#7d8f83;--mode-road:#475569;--mode-bike:#ea580c;--mode-unknown:#b8c2b9;
+  --tour-bg:#14532d;--tour-ink:#f4f6f1;--tour-dim:#a7c4ae;--tour-line:#fb923c;--tour-rule:rgb(244 246 241 / 14%);
+  --sheet-shadow:0 -10px 30px -12px rgb(28 36 32 / 28%);--float-shadow:0 2px 6px rgb(28 36 32 / 14%),0 12px 28px -12px rgb(28 36 32 / 30%)}
+.dark{--gap:#333d34;--bg:#101511;--surface:#1a211b;--surface-alt:#242e25;--border:#333d34;--text:#eef3ec;--dim:#9aa79c;--accent:#4ade80;--accent-soft:#1f3a26;--accent-ink:#0c1a10;--signal:#fb923c;--signal-bg:#33200f;
+  --land:#1b221c;--land-2:#202920;--water:#18303a;--road:#2b352c;--boundary:#3d4a3f;--visited:rgb(74 222 128 / 20%);--visited-line:#4ade80;
+  --mode-train:#4ade80;--mode-walk:#9aa79c;--mode-road:#94a3b8;--mode-bike:#fb923c;--mode-unknown:#4a564c;
+  --tour-bg:#0b2414;--tour-ink:#eef3ec;--tour-dim:#8fb39a;--tour-line:#fb923c;--tour-rule:rgb(238 243 236 / 12%);
+  --sheet-shadow:0 -10px 30px -12px rgb(0 0 0 / 70%);--float-shadow:0 2px 6px rgb(0 0 0 / 40%),0 12px 28px -12px rgb(0 0 0 / 70%)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Zen Kaku Gothic New",system-ui,sans-serif;background:#c9d1c5;padding:28px;color:#1c2420}
+h1.page{font-size:22px;margin-bottom:6px}
+p.lead{font-size:14px;margin-bottom:22px;max-width:70ch}
+.row{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start;margin-bottom:36px}
+figure{display:flex;flex-direction:column;gap:10px;width:390px}
+figcaption{font-size:13px;line-height:1.6}
+figcaption b{display:block;font-size:15px}
+.phone{width:390px;height:844px;background:var(--bg);color:var(--text);border-radius:30px;overflow:hidden;position:relative;font-size:15px;line-height:1.55;outline:6px solid #1c2420}
+/* 地図 */
+.map{position:absolute;left:0;right:0;top:0;height:50%;overflow:hidden;background:var(--land)}
+.phone.max .map{height:100%}
+.map svg.base{position:absolute;inset:0;width:100%;height:100%}
+.here{position:absolute;top:12px;left:12px;right:60px;background:var(--surface);border-radius:14px;padding:8px 12px;box-shadow:var(--float-shadow);font-size:13px;display:flex;gap:10px;align-items:center}
+.here .dot{width:10px;height:10px;border-radius:5px;background:#2563eb;box-shadow:0 0 0 4px rgb(37 99 235 / 22%);flex:none}
+.here b{font-weight:700}
+.here span{color:var(--dim)}
+.fab{position:absolute;width:40px;height:40px;border-radius:12px;background:var(--surface);box-shadow:var(--float-shadow);display:grid;place-items:center;color:var(--text)}
+.fab svg{width:20px;height:20px}
+.fab.menubtn{top:12px;right:12px}
+.fab.max{right:12px;bottom:66px}
+.fab.loc{right:12px;bottom:114px}
+/* モード切替 */
+.modes{position:absolute;left:12px;right:12px;bottom:12px;height:44px;border-radius:14px;background:var(--surface);box-shadow:var(--float-shadow);display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:4px;gap:2px;z-index:3}
+.modes div{display:flex;align-items:center;justify-content:center;gap:5px;font-size:13px;font-weight:700;color:var(--dim);border-radius:10px}
+.modes svg{width:16px;height:16px}
+.modes .on{background:var(--accent);color:var(--accent-ink)}
+.phone.max .modes{bottom:92px}
+/* シート */
+.sheet{position:absolute;left:0;right:0;top:calc(50% - 18px);bottom:0;background:var(--bg);border-radius:20px 20px 0 0;box-shadow:var(--sheet-shadow);z-index:2;overflow:hidden}
+.phone.max .sheet{top:auto;height:80px}
+.grip{width:40px;height:5px;border-radius:3px;background:var(--border);margin:8px auto 6px}
+.sum{display:flex;align-items:flex-end;justify-content:space-between;padding:0 16px 10px;gap:12px}
+.sum .big{font-size:30px;font-weight:900;line-height:1.1;font-variant-numeric:tabular-nums}
+.sum .big small{font-size:15px;font-weight:700;color:var(--dim);margin-left:4px}
+.sum .label{font-size:12px;color:var(--dim)}
+.sum .act{flex:none;height:36px;border-radius:10px;background:var(--accent);color:var(--accent-ink);font-size:13px;font-weight:700;padding:0 12px;display:flex;align-items:center;gap:4px}
+.sum .act.ghost{background:var(--surface);color:var(--text);border:1px solid var(--border)}
+.progress{height:6px;border-radius:3px;background:var(--surface-alt);margin:0 16px 12px;overflow:hidden}
+.progress i{display:block;height:100%;background:var(--accent);border-radius:3px}
+.chips{display:flex;gap:6px;padding:0 16px 10px;overflow:hidden;white-space:nowrap}
+.chip{height:32px;border-radius:999px;border:1px solid var(--border);background:var(--surface);padding:0 12px;font-size:13px;display:inline-flex;align-items:center;gap:4px;flex:none}
+.chip.on{background:var(--accent-soft);border-color:var(--accent);color:var(--text);font-weight:700}
+.chip svg{width:14px;height:14px}
+.list{padding:0 16px;display:flex;flex-direction:column;gap:8px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:10px 12px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px}
+.card.sel{border-color:var(--signal);box-shadow:0 0 0 2px var(--signal-bg)}
+.card b{font-size:15px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card .d{font-size:13px;font-weight:700;color:var(--signal);font-variant-numeric:tabular-nums;text-align:right}
+.card .m{font-size:12px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;grid-column:1/-1}
+.card .tags{grid-column:1/-1;display:flex;gap:4px;margin-top:2px}
+.tag{font-size:11px;border-radius:6px;background:var(--surface-alt);padding:0 6px;color:var(--dim)}
+.peek{display:flex;align-items:center;justify-content:space-between;padding:0 16px;font-size:14px}
+.peek b{font-size:18px;font-variant-numeric:tabular-nums}
+/* 地図の上の選択カード */
+.callout{position:absolute;left:12px;right:12px;bottom:66px;background:var(--surface);border-radius:16px;box-shadow:var(--float-shadow);padding:10px 12px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;z-index:3;border-left:4px solid var(--signal)}
+.callout b{font-size:15px}
+.callout small{font-size:12px;color:var(--dim);grid-column:1}
+.callout .go{grid-row:1/3;grid-column:2;align-self:center;height:34px;border-radius:10px;background:var(--accent);color:var(--accent-ink);font-size:12px;font-weight:700;padding:0 10px;display:flex;align-items:center}
+/* 都道府県の行 */
+.pref{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:10px 12px}
+.pref .h{display:flex;justify-content:space-between;font-size:14px;font-weight:700}
+.pref .h span{font-variant-numeric:tabular-nums;color:var(--dim);font-weight:500;font-size:13px}
+.pref .bar{height:6px;border-radius:3px;background:var(--surface-alt);margin-top:6px;overflow:hidden}
+.pref .bar i{display:block;height:100%;background:var(--visited-line)}
+.sec{font-size:13px;font-weight:700;color:var(--dim);padding:4px 16px 6px;display:flex;justify-content:space-between}
+.line-row{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:10px 12px;display:flex;align-items:center;gap:10px}
+.line-row .sw{width:6px;align-self:stretch;border-radius:3px;flex:none}
+.line-row div{flex:1;min-width:0}
+.line-row b{font-size:14px;display:block}
+.line-row small{font-size:12px;color:var(--dim)}
+.line-row .pct{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
+/* 日記 */
+.days{display:flex;gap:6px;padding:0 16px 10px;overflow:hidden}
+.day{flex:0 0 42px;height:56px;border-radius:12px;background:var(--surface);border:1px solid var(--border);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:11px;color:var(--dim);position:relative}
+.day b{font-size:16px;color:var(--text);line-height:1.1}
+.day .dots{display:flex;gap:2px;height:5px;margin-top:3px}
+.day .dots i{width:5px;height:5px;border-radius:3px}
+.day.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.day.on b{color:var(--accent-ink)}
+.day.empty{background:transparent;border-style:dashed}
+.tour{margin:0 16px 10px;background:var(--tour-bg);color:var(--tour-ink);border-radius:18px;padding:12px 14px}
+.tour .k{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--tour-dim)}
+.tour .k .c{background:var(--tour-line);color:#1c0c02;font-weight:700;border-radius:999px;padding:1px 10px;display:inline-flex;gap:4px;align-items:center}
+.tour .k .c svg{width:14px;height:14px}
+.tour .route{font-size:22px;font-weight:900;margin:4px 0 8px;line-height:1.25}
+.tour .route i{font-style:normal;color:var(--tour-line);margin:0 4px}
+.tour .st{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;border-top:1px solid var(--tour-rule);padding-top:8px}
+.tour .st div{font-size:11px;color:var(--tour-dim)}
+.tour .st b{display:block;font-size:20px;color:var(--tour-ink);font-variant-numeric:tabular-nums;line-height:1.2}
+.tour .st b small{font-size:11px;margin-left:2px}
+.mix{display:flex;height:8px;border-radius:4px;overflow:hidden;gap:2px;margin:0 16px 4px}
+.mixl{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:12px;color:var(--dim);padding:0 16px 10px}
+.mixl span{display:inline-flex;gap:5px;align-items:center}
+.mixl i{width:8px;height:8px;border-radius:2px}
+.tl{margin:0 16px;position:relative;padding-left:54px}
+.tl:before{content:"";position:absolute;left:44px;top:6px;bottom:6px;width:2px;background:var(--border)}
+.stay{position:relative;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:6px 10px;margin-bottom:4px}
+.stay:before{content:"";position:absolute;left:-15px;top:12px;width:10px;height:10px;border-radius:5px;background:var(--bg);border:2px solid var(--accent)}
+.stay b{font-size:14px}
+.stay small{font-size:12px;color:var(--dim);margin-left:6px}
+.stay .new{font-size:11px;color:var(--signal);background:var(--signal-bg);border-radius:999px;padding:0 7px;margin-left:6px;font-weight:700}
+.t{position:absolute;left:-58px;top:7px;width:40px;white-space:nowrap;text-align:right;font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums}
+.move{position:relative;display:flex;align-items:center;gap:8px;padding:4px 0 8px;font-size:12px;color:var(--dim)}
+.move:before{content:"";position:absolute;left:-11px;top:0;bottom:0;width:4px;border-radius:2px;background:var(--m)}
+.move .t{top:6px}
+.mode{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:0 8px 0 6px;height:22px;font-size:12px;font-weight:700;color:var(--m);border:1.5px solid var(--m);background:var(--surface)}
+.mode svg{width:13px;height:13px}
+.move.sel .mode{background:var(--m);color:var(--surface)}
+/* その他 */
+.menu{position:absolute;inset:0;background:var(--bg);z-index:5;padding:14px 16px}
+.menu .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.menu h2{font-size:20px;font-weight:900}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:14px}
+.stat{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:10px 12px;font-size:12px;color:var(--dim)}
+.stat b{display:block;font-size:24px;color:var(--text);font-variant-numeric:tabular-nums}
+.group{background:var(--surface);border:1px solid var(--border);border-radius:14px;margin-bottom:12px;overflow:hidden}
+.group div{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;font-size:14px;border-top:1px solid var(--border)}
+.group div:first-child{border-top:0}
+.group div span{color:var(--dim);font-size:13px}
+.ghead{font-size:12px;color:var(--dim);margin:0 0 6px 4px}
+.pill-sw{display:flex;border:1px solid var(--border);border-radius:10px;overflow:hidden;font-size:12px}
+.pill-sw span{padding:3px 9px;color:var(--dim)}
+.pill-sw span.on{background:var(--accent);color:var(--accent-ink)}
+.firsts{display:flex;gap:6px;padding:0 16px 10px;overflow:hidden;white-space:nowrap;align-items:center}
+.firsts .h{font-size:12px;color:var(--dim);flex:none}
+.first{height:28px;border-radius:999px;background:var(--signal-bg);color:var(--text);font-size:12px;padding:0 10px;display:inline-flex;align-items:center;gap:6px;flex:none}
+.first em{font-style:normal;color:var(--signal);font-weight:700}
+.gaprow{position:relative;padding:2px 0 8px;font-size:12px;color:var(--dim)}
+.gaprow:before{content:"";position:absolute;left:-10px;top:0;bottom:0;border-left:2px dashed var(--border)}
+.gaprow .t{top:3px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+<defs>
+  <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></symbol>
+  <symbol id="i-area" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 7l5-3 6 2 5-2v13l-5 2-6-2-5 2z"/></symbol>
+  <symbol id="i-train" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="14" rx="3"/><path d="M5 11h14M9 21l-2-4M15 21l2-4"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h10a4 4 0 0 1 4 4v12H9a4 4 0 0 1-4-4z"/><path d="M9 9h6M9 13h4"/></symbol>
+  <symbol id="i-walk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="4" r="2"/><path d="M10 22l2-7 3 3v4M8 12l2-4 4 1 2 3 3 1"/></symbol>
+  <symbol id="i-road" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17h14l-1.5-6.5a2 2 0 0 0-2-1.5h-7a2 2 0 0 0-2 1.5z"/><circle cx="8" cy="18" r="1.6"/><circle cx="16" cy="18" r="1.6"/></symbol>
+  <symbol id="i-bike" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="16.5" r="3.5"/><circle cx="18.5" cy="16.5" r="3.5"/><path d="M5.5 16.5 9 10h5l4.5 6.5M14 10l-1.5-3H10M9 10l3 6.5"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-max" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-min" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
+  <symbol id="i-loc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M7 12h10M10 18h4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <!-- 地図の下地（全モード共通。モードで変わるのは上に重ねる層だけ） -->
+  <symbol id="basemap" viewBox="0 0 390 844" preserveAspectRatio="xMidYMid slice">
+    <rect width="390" height="844" fill="var(--land)"/>
+    <path d="M0 300 C80 280 120 330 200 310 S330 260 390 280 V844 H0z" fill="var(--land-2)"/>
+    <path d="M-10 520 C60 470 110 480 170 430 S280 380 400 360" fill="none" stroke="var(--water)" stroke-width="14"/>
+    <g stroke="var(--road)" stroke-width="5" fill="none"><path d="M0 200 L390 240"/><path d="M120 0 L170 844"/><path d="M0 640 L390 560"/><path d="M300 0 L250 844"/></g>
+    <g stroke="var(--boundary)" stroke-width="1.2" fill="none" stroke-dasharray="4 3"><path d="M0 150 C90 170 150 120 240 140 S350 120 390 130"/><path d="M0 330 C100 350 200 300 390 330"/><path d="M200 0 C210 120 180 220 210 330 S190 600 220 844"/><path d="M90 0 C80 140 110 260 90 420"/></g>
+  </symbol>
+</defs>
+</svg>
+
+<h1 class="page">行きたいスポット通知　作り直しの見本</h1>
+<p class="lead">上半分が地図、下が引き上げられるシート。4つのモード（スポット・市区町村・路線・日記）は地図の下端の切り替えで行き来し、地図は同じものを使い続けます。「その他」は右上のメニューに移しました。数値と名前はすべて見た目確認用の仮の値です。</p>
+
+<div class="row">
+<!-- 1 スポット -->
+<figure><div class="phone light">
+  <div class="map"><svg class="base"><use href="#basemap"/></svg>
+    <svg class="base" viewBox="0 0 390 422" preserveAspectRatio="xMidYMid slice">
+      <g fill="var(--signal)" stroke="var(--surface)" stroke-width="2.5"><circle cx="70" cy="120" r="8"/><circle cx="250" cy="90" r="8"/><circle cx="300" cy="300" r="8"/><circle cx="110" cy="330" r="8"/></g>
+      <g fill="var(--dim)" stroke="var(--surface)" stroke-width="2" opacity=".7"><circle cx="160" cy="70" r="6"/><circle cx="330" cy="180" r="6"/></g>
+      <circle cx="190" cy="220" r="15" fill="var(--signal)" opacity=".22"/><circle cx="190" cy="220" r="10" fill="var(--signal)" stroke="var(--surface)" stroke-width="3"/>
+      <circle cx="150" cy="250" r="7" fill="#2563eb" stroke="#fff" stroke-width="3"/>
+    </svg>
+    <div class="here"><span class="dot"></span><div><b>みどり野市</b> <span>行きたい所まで あと1.2km</span></div></div>
+    <span class="fab menubtn"><svg><use href="#i-menu"/></svg></span>
+    <span class="fab loc"><svg><use href="#i-loc"/></svg></span>
+    <span class="fab max"><svg><use href="#i-max"/></svg></span>
+    <div class="modes"><div class="on"><svg><use href="#i-pin"/></svg>スポット</div><div><svg><use href="#i-area"/></svg>市区町村</div><div><svg><use href="#i-train"/></svg>路線</div><div><svg><use href="#i-book"/></svg>日記</div></div>
+  </div>
+  <div class="sheet"><div class="grip"></div>
+    <div class="sum"><div><div class="label">行ってみたい</div><div class="big">5<small>/ 7件</small></div></div><span class="act"><svg width="16" height="16"><use href="#i-plus"/></svg>追加</span></div>
+    <div class="chips"><span class="chip"><svg><use href="#i-filter"/></svg>絞り込み 2</span><span class="chip on">未訪問</span><span class="chip">近い順</span><span class="chip">雨の日 4</span><span class="chip">屋外 3</span><span class="chip">海辺 2</span></div>
+    <div class="list">
+      <div class="card sel"><b>川沿いの古本カフェ</b><span class="d">1.2km</span><span class="m">「雨の日に行きたい。2階の窓際が空いてたら」</span><span class="tags"><span class="tag">雨の日</span><span class="tag">ひとり</span></span></div>
+      <div class="card"><b>坂の上の展望広場</b><span class="d">3.8km</span><span class="m">「夕方の時間に。自転車でも行ける」</span><span class="tags"><span class="tag">屋外</span></span></div>
+      <div class="card"><b>港の朝市</b><span class="d">24km</span><span class="m">メモなし</span></div>
+    </div>
+  </div>
+</div>
+<figcaption><b>1　スポット（開いた直後）</b>地図の左上に「今いる市区町村」と「いちばん近い行きたい所」。リストは近い順で、地図で選んだ点はリストでも橙の枠になる。追加と取り込みは右上の「追加」から。</figcaption></figure>
+
+<!-- 2 市区町村 -->
+<figure><div class="phone light">
+  <div class="map"><svg class="base"><use href="#basemap"/></svg>
+    <svg class="base" viewBox="0 0 390 422" preserveAspectRatio="xMidYMid slice">
+      <path d="M90 150 C150 120 200 140 210 200 S150 300 95 280 Z" fill="var(--visited)" stroke="var(--visited-line)" stroke-width="2"/>
+      <path d="M210 140 C260 130 320 150 330 200 S280 260 215 250 Z" fill="var(--visited)" stroke="var(--visited-line)" stroke-width="2"/>
+      <path d="M215 250 C260 255 300 280 290 330 L210 330 Z" fill="none" stroke="var(--signal)" stroke-width="3"/>
+      <circle cx="150" cy="210" r="7" fill="#2563eb" stroke="#fff" stroke-width="3"/>
+    </svg>
+    <div class="here"><span class="dot"></span><div><b>みどり野市</b> <span>は記録済み　2025年4月から</span></div></div>
+    <span class="fab menubtn"><svg><use href="#i-menu"/></svg></span>
+    <span class="fab loc"><svg><use href="#i-loc"/></svg></span>
+    <span class="fab max"><svg><use href="#i-max"/></svg></span>
+    <div class="callout" style="bottom:66px"><b>かわせ町</b><small>まだ行っていません　ここから4.1km</small><span class="go">記録する</span></div>
+    <div class="modes"><div><svg><use href="#i-pin"/></svg>スポット</div><div class="on"><svg><use href="#i-area"/></svg>市区町村</div><div><svg><use href="#i-train"/></svg>路線</div><div><svg><use href="#i-book"/></svg>日記</div></div>
+  </div>
+  <div class="sheet"><div class="grip"></div>
+    <div class="sum"><div><div class="label">行った市区町村</div><div class="big">35<small>/ 1,718</small></div></div><span class="act ghost">行程を記録</span></div>
+    <div class="progress"><i style="width:8%"></i></div>
+    <div class="sec"><span>近くのまだの所</span><span>今いる所から</span></div>
+    <div class="list" style="margin-bottom:12px">
+      <div class="card sel"><b>かわせ町</b><span class="d">4.1km</span></div>
+      <div class="card"><b>ひがし台市</b><span class="d">6.0km</span></div>
+    </div>
+    <div class="sec"><span>都道府県別</span></div>
+    <div class="list"><div class="pref"><div class="h">東京都<span>21 / 62</span></div><div class="bar"><i style="width:34%"></i></div></div></div>
+  </div>
+</div>
+<figcaption><b>2　市区町村</b>同じ地図に、行った所の塗りを重ねる。地図で触った市区町村は地図の上の小さなカードに出て、そこから記録できる。シートは「近くのまだの所」が先、都道府県別はその下。</figcaption></figure>
+
+<!-- 3 路線 -->
+<figure><div class="phone light">
+  <div class="map"><svg class="base"><use href="#basemap"/></svg>
+    <svg class="base" viewBox="0 0 390 422" preserveAspectRatio="xMidYMid slice">
+      <g fill="none" stroke-linecap="round" stroke-width="2" opacity=".35"><path d="M0 120 C120 140 260 100 390 130" stroke="#64748b"/><path d="M40 0 C70 140 60 280 120 422" stroke="#64748b"/><path d="M390 260 C300 250 200 330 0 360" stroke="#64748b"/></g>
+      <path d="M0 230 C90 220 170 250 260 230 S350 200 390 205" fill="none" stroke="#e60012" stroke-width="5" stroke-linecap="round"/>
+      <path d="M180 0 C190 90 200 160 200 240" fill="none" stroke="#f39800" stroke-width="5" stroke-linecap="round"/>
+      <circle cx="160" cy="246" r="7" fill="#2563eb" stroke="#fff" stroke-width="3"/>
+    </svg>
+    <div class="here"><span class="dot"></span><div><b>みどり野市</b> <span>近くでまだ乗っていない路線 3</span></div></div>
+    <span class="fab menubtn"><svg><use href="#i-menu"/></svg></span>
+    <span class="fab loc"><svg><use href="#i-loc"/></svg></span>
+    <span class="fab max"><svg><use href="#i-max"/></svg></span>
+    <div class="modes"><div><svg><use href="#i-pin"/></svg>スポット</div><div><svg><use href="#i-area"/></svg>市区町村</div><div class="on"><svg><use href="#i-train"/></svg>路線</div><div><svg><use href="#i-book"/></svg>日記</div></div>
+  </div>
+  <div class="sheet"><div class="grip"></div>
+    <div class="sum"><div><div class="label">乗った距離</div><div class="big">34.7<small>km / 26,903.9km</small></div></div><span class="act ghost">行程を記録</span></div>
+    <div class="progress"><i style="width:2%"></i></div>
+    <div class="chips"><span class="chip on">乗った</span><span class="chip">まだ</span><span class="chip">事業者別</span><span class="chip"><svg><use href="#i-filter"/></svg>路線名・事業者名</span></div>
+    <div class="list">
+      <div class="line-row"><span class="sw" style="background:#e60012"></span><div><b>架空中央線</b><small>12.1km　3区間</small></div><span class="pct">38%</span></div>
+      <div class="line-row"><span class="sw" style="background:#f39800"></span><div><b>架空南北線</b><small>8.4km　1区間</small></div><span class="pct">全線</span></div>
+    </div>
+  </div>
+</div>
+<figcaption><b>3　路線</b>乗った区間は路線の色、乗っていない所は薄い灰。リストの行を触ると地図がその路線に寄る。「乗った／まだ／事業者別」は1行のチップで切り替える。</figcaption></figure>
+</div>
+
+<div class="row">
+<!-- 4 日記（バイクの日） -->
+<figure><div class="phone light">
+  <div class="map"><svg class="base"><use href="#basemap"/></svg>
+    <svg class="base" viewBox="0 0 390 422" preserveAspectRatio="xMidYMid slice">
+      <path d="M310 300 C260 280 230 240 190 220 S110 170 70 120" fill="none" stroke="var(--mode-bike)" stroke-width="6" stroke-linecap="round"/>
+      <path d="M70 120 C110 150 160 200 200 245 S280 300 310 300" fill="none" stroke="var(--mode-bike)" stroke-width="3" stroke-linecap="round" stroke-dasharray="1 7"/>
+      <path d="M70 120 l18 6 l6 14" fill="none" stroke="var(--mode-walk)" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="310" cy="300" r="9" fill="var(--surface)" stroke="var(--accent)" stroke-width="3"/>
+      <circle cx="70" cy="120" r="9" fill="var(--surface)" stroke="var(--accent)" stroke-width="3"/>
+      <circle cx="94" cy="140" r="7" fill="var(--surface)" stroke="var(--accent)" stroke-width="3"/>
+    </svg>
+    <div class="here"><span class="dot" style="background:var(--mode-bike);box-shadow:0 0 0 4px var(--signal-bg)"></span><div><b>12月6日</b> <span>の動きを表示中</span></div></div>
+    <span class="fab menubtn"><svg><use href="#i-menu"/></svg></span>
+    <span class="fab max"><svg><use href="#i-max"/></svg></span>
+    <div class="modes"><div><svg><use href="#i-pin"/></svg>スポット</div><div><svg><use href="#i-area"/></svg>市区町村</div><div><svg><use href="#i-train"/></svg>路線</div><div class="on"><svg><use href="#i-book"/></svg>日記</div></div>
+  </div>
+  <div class="sheet"><div class="grip"></div>
+    <div class="days">
+      <div class="day"><span>火</span><b>1</b><span class="dots"><i style="background:var(--mode-train)"></i></span></div>
+      <div class="day"><span>水</span><b>2</b><span class="dots"><i style="background:var(--mode-train)"></i><i style="background:var(--mode-walk)"></i></span></div>
+      <div class="day"><span>木</span><b>3</b><span class="dots"><i style="background:var(--mode-road)"></i></span></div>
+      <div class="day"><span>金</span><b>4</b><span class="dots"><i style="background:var(--mode-walk)"></i></span></div>
+      <div class="day"><span>土</span><b>5</b><span class="dots"><i style="background:var(--mode-walk)"></i></span></div>
+      <div class="day on"><span>日</span><b>6</b><span class="dots"><i style="background:var(--mode-bike)"></i><i style="background:var(--mode-walk)"></i></span></div>
+      <div class="day empty"><span>月</span><b>7</b><span class="dots"></span></div>
+    </div>
+    <section class="tour">
+      <div class="k"><span class="c"><svg><use href="#i-bike"/></svg>ツーリング</span><span>インカムの接続で判定</span></div>
+      <div class="route">みどり野市<i>→</i>おかの市<i>→</i>みどり野市</div>
+      <div class="st"><div>走った距離<b>41.8<small>km</small></b></div><div>乗っていた時間<b>1:52</b></div><div>寄ったところ<b>2<small>か所</small></b></div></div>
+    </section>
+    <div class="mix"><i style="flex:112;background:var(--mode-bike)"></i><i style="flex:22;background:var(--mode-walk)"></i><i style="flex:4;background:var(--mode-unknown)"></i></div>
+    <div class="mixl"><span><i style="background:var(--mode-bike)"></i>バイク 1:52</span><span><i style="background:var(--mode-walk)"></i>徒歩 0:22</span><span><i style="background:var(--mode-unknown)"></i>不明 0:04</span></div>
+    <div class="tl">
+      <div class="stay"><span class="t">〜10:05</span><b>自宅のあたり</b><small>みどり野市</small></div>
+      <div class="move sel" style="--m:var(--mode-bike)"><span class="t">10:05</span><span class="mode"><svg><use href="#i-bike"/></svg>バイク</span>53分　19.6km</div>
+      <div class="stay"><span class="t">10:58</span><b>バイク店</b><span class="new">はじめて</span><small>おかの市　2時間10分</small></div>
+    </div>
+  </div>
+</div>
+<figcaption><b>4　日記（バイクの日）</b>地図にはその日の動きを手段の色で描く（バイクは橙）。シートの上は日付の帯、バイクの日だけツーリングカードが先頭に出る。タイムラインの行を触ると、地図のその区間が太くなる。</figcaption></figure>
+
+<!-- 5 日記 ダーク・ふつうの日 -->
+<figure><div class="phone dark">
+  <div class="map"><svg class="base"><use href="#basemap"/></svg>
+    <svg class="base" viewBox="0 0 390 422" preserveAspectRatio="xMidYMid slice">
+      <path d="M330 320 C300 300 290 270 280 240" fill="none" stroke="var(--mode-walk)" stroke-width="5" stroke-linecap="round"/>
+      <path d="M280 240 C230 200 150 170 60 110" fill="none" stroke="var(--mode-train)" stroke-width="6" stroke-linecap="round"/>
+      <path d="M60 110 l-20 30" fill="none" stroke="var(--mode-road)" stroke-width="5" stroke-linecap="round"/>
+      <circle cx="330" cy="320" r="9" fill="var(--surface)" stroke="var(--accent)" stroke-width="3"/>
+      <circle cx="40" cy="140" r="9" fill="var(--surface)" stroke="var(--accent)" stroke-width="3"/>
+    </svg>
+    <div class="here"><span class="dot"></span><div><b>12月3日</b> <span>の動きを表示中</span></div></div>
+    <span class="fab menubtn"><svg><use href="#i-menu"/></svg></span>
+    <span class="fab max"><svg><use href="#i-max"/></svg></span>
+    <div class="modes"><div><svg><use href="#i-pin"/></svg>スポット</div><div><svg><use href="#i-area"/></svg>市区町村</div><div><svg><use href="#i-train"/></svg>路線</div><div class="on"><svg><use href="#i-book"/></svg>日記</div></div>
+  </div>
+  <div class="sheet"><div class="grip"></div>
+    <div class="days">
+      <div class="day"><span>月</span><b>30</b><span class="dots"><i style="background:var(--mode-train)"></i></span></div>
+      <div class="day"><span>火</span><b>1</b><span class="dots"><i style="background:var(--mode-train)"></i></span></div>
+      <div class="day"><span>水</span><b>2</b><span class="dots"><i style="background:var(--mode-walk)"></i></span></div>
+      <div class="day on"><span>木</span><b>3</b><span class="dots"><i style="background:var(--mode-train)"></i><i style="background:var(--mode-road)"></i></span></div>
+      <div class="day"><span>金</span><b>4</b><span class="dots"><i style="background:var(--mode-walk)"></i></span></div>
+      <div class="day"><span>土</span><b>5</b><span class="dots"><i style="background:var(--mode-walk)"></i></span></div>
+      <div class="day empty"><span>日</span><b>6</b><span class="dots"></span></div>
+    </div>
+    <div class="sum"><div><div class="label">動いた距離</div><div class="big"><small style="margin:0 2px 0 0">約</small>18.4<small>km</small></div></div><div class="label" style="text-align:right">滞在 3か所<br>移動 1時間12分</div></div>
+    <div class="mix"><i style="flex:44;background:var(--mode-train)"></i><i style="flex:20;background:var(--mode-walk)"></i><i style="flex:8;background:var(--mode-road)"></i><i style="flex:26;background:repeating-linear-gradient(135deg,var(--gap) 0 3px,transparent 3px 6px)"></i></div>
+    <div class="mixl"><span><i style="background:var(--mode-train)"></i>電車 0:44</span><span><i style="background:var(--mode-walk)"></i>徒歩 0:20</span><span><i style="background:var(--mode-road)"></i>道路移動 0:08</span><span><i style="background:var(--gap)"></i>記録なし 0:26</span></div>
+    <div class="firsts"><span class="h">この日の初めて</span><span class="first"><em>市区町村</em>架空市</span><span class="first"><em>路線</em>架空線 A→B</span></div>
+    <div class="tl">
+      <div class="stay"><span class="t">〜7:40</span><b>自宅のあたり</b><small>みどり野市</small></div>
+      <div class="move" style="--m:var(--mode-walk)"><span class="t">7:40</span><span class="mode"><svg><use href="#i-walk"/></svg>徒歩</span>10分　0.7km</div>
+      <div class="move" style="--m:var(--mode-train)"><span class="t">7:50</span><span class="mode"><svg><use href="#i-train"/></svg>電車</span>44分　16.2km</div>
+      <div class="stay"><span class="t">8:34</span><b>仕事先のあたり</b><small>架空市　9時間　3回に分かれて記録</small></div>
+      <div class="gaprow"><span class="t">翌1:40</span>記録なし　翌1:40〜翌2:06</div>
+    </div>
+  </div>
+</div>
+<figcaption><b>5　日記（ふつうの日・ダーク）</b>バイクのない日はツーリングカードを出さず、合計と手段の帯が先頭。日付の帯の点は、その日に使った手段の色。まだできていない日（今日）は点線の枠。</figcaption></figure>
+
+<!-- 6 地図を最大化 -->
+<figure><div class="phone light max">
+  <div class="map"><svg class="base"><use href="#basemap"/></svg>
+    <svg class="base" viewBox="0 0 390 844" preserveAspectRatio="xMidYMid slice">
+      <path d="M330 640 C260 600 230 520 190 480 S110 360 70 260" fill="none" stroke="var(--mode-bike)" stroke-width="6" stroke-linecap="round"/>
+      <circle cx="330" cy="640" r="9" fill="var(--surface)" stroke="var(--accent)" stroke-width="3"/>
+      <circle cx="70" cy="260" r="9" fill="var(--surface)" stroke="var(--accent)" stroke-width="3"/>
+    </svg>
+    <div class="here"><span class="dot" style="background:var(--mode-bike);box-shadow:0 0 0 4px var(--signal-bg)"></span><div><b>12月6日</b> <span>の動きを表示中</span></div></div>
+    <span class="fab menubtn"><svg><use href="#i-menu"/></svg></span>
+    <span class="fab max" style="bottom:146px"><svg><use href="#i-min"/></svg></span>
+    <div class="modes"><div><svg><use href="#i-pin"/></svg>スポット</div><div><svg><use href="#i-area"/></svg>市区町村</div><div><svg><use href="#i-train"/></svg>路線</div><div class="on"><svg><use href="#i-book"/></svg>日記</div></div>
+  </div>
+  <div class="sheet"><div class="grip"></div>
+    <div class="peek"><span>12月6日　ツーリング</span><b>41.8km</b></div>
+  </div>
+</div>
+<figcaption><b>6　地図を最大化</b>右下のボタンか、シートを下へ払うと地図が全面に。シートは1行だけ残り、モードごとの合計を出す。モード切替は最大化中も使えるので、地図のまま4つを行き来できる。</figcaption></figure>
+</div>
+
+<div class="row">
+<!-- 7 メニュー（旧その他） -->
+<figure><div class="phone light">
+  <div class="menu">
+    <div class="top"><h2>メニュー</h2><span class="fab" style="position:static"><svg><use href="#i-x"/></svg></span></div>
+    <div class="stats">
+      <div class="stat">行ってみたい<b>5</b></div><div class="stat">訪問済み<b>2</b></div>
+      <div class="stat">市区町村<b>35</b></div><div class="stat">路線<b>34.7km</b></div>
+    </div>
+    <p class="ghead">記録をふりかえる</p>
+    <div class="group"><div>ダッシュボード<span>進み具合・リスト別</span></div><div>制覇グラフ<span>月ごとの伸び</span></div><div>市区町村・路線の台帳<span>Markdown</span></div></div>
+    <p class="ghead">スポット</p>
+    <div class="group"><div>スポット管理<span>編集・削除</span></div><div>保存リストを取り込む<span></span></div></div>
+    <p class="ghead">設定</p>
+    <div class="group"><div>近づいたときの呼びかけ<span>メモを引用</span></div><div>表示テーマ<span class="pill-sw"><span>システム</span><span class="on">ライト</span><span>ダーク</span></span></div><div>Pixelとの連携<span>確認する</span></div></div>
+  </div>
+</div>
+<figcaption><b>7　メニュー（旧「その他」タブ）</b>地図の右上から開く。下のタブを1つ減らして、地図とシートの場所を広げる。中身（ダッシュボード、グラフ、台帳、スポット管理、取り込み、設定）はそのまま全部ここへ。</figcaption></figure>
+</div>
+</body>
+</html>
