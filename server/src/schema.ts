@@ -14,6 +14,19 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import type { DiaryCoverage, DiaryFirst, DiaryItem, DiaryModeTimes, DiaryEntry } from "../../shared/diary";
+
+export const diaryEntries = sqliteTable("diary_entries", {
+  date: text("date").primaryKey().notNull(),
+  generatedAt: text("generated_at"),
+  status: text("status").$type<DiaryEntry["status"]>().notNull().default("ok"),
+  coverage: text("coverage", { mode: "json" }).$type<DiaryCoverage>(),
+  markdown: text("markdown").notNull(),
+  digest: text("digest"),
+  firsts: text("firsts", { mode: "json" }).$type<DiaryFirst[]>().notNull().default([]),
+  items: text("items", { mode: "json" }).$type<DiaryItem[]>().notNull().default([]),
+  modeMinutes: text("mode_minutes", { mode: "json" }).$type<DiaryModeTimes>().notNull().default({}),
+});
 
 export const spots = sqliteTable("spots", {
   id: integer("id").primaryKey({ autoIncrement: true }),

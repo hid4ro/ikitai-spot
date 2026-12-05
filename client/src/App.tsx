@@ -28,6 +28,10 @@ import { SafeAreaTopScrim, setFailureNoticeText } from "@hatch/space-sdk/client"
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+import { DiaryIcon, DiarySection, useDiary } from "./DiarySection";
+import { diaryFeatures, fitDiary, paintDiary } from "./diary-map";
+import { shortDate } from "./diary-view";
+import type { DiaryFirst } from "../../shared/diary";
 import { mountPlaceListMap } from "./map-helpers.mjs";
 import type { MapLibreLike, PlaceListMapHandle } from "./map-helpers.mjs";
 import type { GeoJsonGeometry } from "./geojson";
@@ -3065,6 +3069,10 @@ function VisitedMapSection({
   onSpotTap,
   fullscreen,
   onToggleFullscreen,
+  diary,
+  diaryFirst,
+  onOpenDiaryDate,
+  theme,
   children,
 }: {
   active: boolean;
@@ -3076,6 +3084,10 @@ function VisitedMapSection({
      which ledger renders below it. See map-variant.ts for the
      paint side. */
   variant: RecordMapVariant;
+  diary: ReturnType<typeof useDiary>;
+  diaryFirst: DiaryFirst | null;
+  onOpenDiaryDate: (day: string) => void;
+  theme: "system" | "light" | "dark";
   /* Fullscreen (subtask 1484): the shared App flag — every map
      tab reads the same value through this one section, so
      switching tabs while fullscreen keeps the newly shown map
@@ -3351,7 +3363,12 @@ function VisitedMapSection({
      not wait for a first spot to arrive. The mount gate and the
      pane's render gate both read this, never the municipality
      count alone. */
-  const showMapPane = showLiveMap || variant === "spots";
+  const ledgerTab = variant === "municipalities" || variant === "lines";
+  const paneWanted = showLiveMap || !ledgerTab;
+  const [keepMapMounted, setKeepMapMounted] = useState(paneWanted);
+  useEffect(() => { if (paneWanted) setKeepMapMounted(true); }, [paneWanted]);
+  const showMapPane = paneWanted || keepMapMounted;
+  const paneVisible = mapPaneBlockRendered(variant, totalVisited, hasRiddenLines);
   /* Mirrors for the map tap listeners and the mount effect, which
      run outside this render's closure: the current variant, the
      ledger rows, and the coverage they resolve taps against. */
@@ -3899,7 +3916,7 @@ function VisitedMapSection({
          record framing must not yank its camera (review round 1,
          finding 6). The marker is redrawn by the spots framing
          effect there. */
-      if (variantRef.current === "spots") return;
+      if (variantRef.current === "spots" || variantRef.current === "diary") return;
       /* The read can also outlive the run that started it: the
          reader picked this tab's focus meanwhile, or a newer
          run of this tab superseded this one. The auto-fit
@@ -3949,7 +3966,7 @@ function VisitedMapSection({
     mayApply?: () => boolean,
   ) => {
     withLiveMapRef.current((map) => {
-      if (variantRef.current === "spots") return;
+      if (variantRef.current === "spots" || variantRef.current === "diary") return;
       /* The fallback belongs to the run that started it: when
          that run's tab is no longer showing — the reader moved
          市区町村 → 路線 and the 路線 fit already landed — or a
@@ -4166,7 +4183,7 @@ function VisitedMapSection({
        only, so a municipality picked on the 市区町村 tab no
        longer spends — or suppresses — the 路線 tab's first
        fit (v89 review round 2, finding 1). */
-    if (variant === "spots") return;
+    if (!ledgerTab) return;
     if (autoFitShotsRef.current.used(variant)) return;
     const gate = autoFitGate(variant, {
       mapFailed,
@@ -5736,7 +5753,7 @@ function VisitedMapSection({
        place-fit. The auto-fit effect re-runs for the new mount
        (mapReady falls and rises), so the fresh mount frames
        through the single entry point. */
-    if (variant !== "spots" && mapDataStaleRef.current) {
+    if (ledgerTab && mapDataStaleRef.current) {
       mapDataStaleRef.current = false;
       autoFitShotsRef.current.reset();
       setMapAttempt((n) => n + 1);
@@ -6290,7 +6307,7 @@ function VisitedMapSection({
          municipality fills and the lines are ghosts, and their
          ledgers are not rendered — a tap there must not focus
          anything. The spot dots' own handler owns the click. */
-      if (variantRef.current === "spots") return;
+      if (variantRef.current === "spots" || variantRef.current === "diary") return;
       /* 路線 tab (tab split, subtask 1439): the lines are the
          hero here, so the painted tracks ARE the tap target — a
          tap on a track focuses its ledger row (track highlight +
@@ -7291,10 +7308,54 @@ function VisitedMapSection({
     URL.revokeObjectURL(url);
   };
 
+  const diaryData = useMemo(() => diaryFeatures(diary.items), [diary.items]);
+  const selectedLedgerDay = variant === "municipalities"
+    ? municipalities.find((item) => item.id === focusedId)?.visitedOn
+    : variant === "lines" ? riddenQuery.data?.lines.find((item) => item.id === focusedLineId)?.firstRiddenOn : undefined;
+  useEffect(() => {
+    const mode = matchMedia("(prefers-color-scheme: dark)");
+    const paint = () => withLiveMapRef.current(
+      (map) => paintDiary(map, variant === "diary" ? diaryData : null, diary.focus),
+      { when: () => variantRef.current === variant },
+    );
+    paint();
+    mode.addEventListener("change", paint);
+    return () => mode.removeEventListener("change", paint);
+  }, [variant, mapReady, diaryData, diary.focus, theme]);
+
+  useEffect(() => {
+    if (variant !== "diary") return;
+    withLiveMapRef.current(
+      (map) => fitDiary(map, diary.items, diary.focus, 48 + (fullscreen ? bottomTabBarHeightPx() : 0)),
+      { when: () => variantRef.current === "diary" },
+    );
+  }, [variant, mapReady, diary.items, diary.focus, fullscreen]);
+
+  const handledDiaryFirst = useRef<DiaryFirst | null>(null);
+  useEffect(() => {
+    if (!diaryFirst || handledDiaryFirst.current === diaryFirst || mapReady === 0) return;
+    if (diaryFirst.kind === "municipality" && variant === "municipalities") {
+      const row = municipalities.find((item) => String(item.id) === diaryFirst.refId ||
+        item.name === diaryFirst.label || diaryFirst.label.endsWith(" " + item.name));
+      if (!row) return;
+      handledDiaryFirst.current = diaryFirst;
+      focusMunicipality(row);
+    }
+    if (diaryFirst.kind === "line" && variant === "lines") {
+      const row = riddenRowsRef.current.find((item) => String(item.id) === diaryFirst.refId ||
+        item.name === diaryFirst.label || diaryFirst.label.startsWith(item.name + " "));
+      if (!row) return;
+      handledDiaryFirst.current = diaryFirst;
+      focusRiddenLine(row);
+    }
+  }, [diaryFirst, mapReady, variant, municipalities, riddenQuery.data]);
+
   return (
     <section
       aria-label={
-        variant === "spots"
+        variant === "diary"
+          ? "日記の地図"
+          : variant === "spots"
           ? "スポットの地図"
           : variant === "lines"
             ? "路線の記録"
@@ -7313,8 +7374,8 @@ function VisitedMapSection({
           in App's スポット section, passed in as children below
           the map pane (review round 1, finding 3). */}
 
-      {variant !== "spots" && visitedQuery.isPending && <p className="mt-3 text-sm text-[var(--dim)]">読み込み中…</p>}
-      {variant !== "spots" && visitedQuery.isError && (
+      {ledgerTab && visitedQuery.isPending && <p className="mt-3 text-sm text-[var(--dim)]">読み込み中…</p>}
+      {ledgerTab && visitedQuery.isError && (
         <p className="mt-3 text-sm text-[var(--signal)]">
           台帳の読み込みに失敗しました{" "}
           <button type="button" className="underline" onClick={() => void visitedQuery.refetch()}>
@@ -7323,7 +7384,7 @@ function VisitedMapSection({
         </p>
       )}
 
-      {variant !== "spots" && visitedQuery.data && totalVisited === 0 && !hasRiddenLines && (
+      {ledgerTab && visitedQuery.data && totalVisited === 0 && !hasRiddenLines && (
         <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-6 text-center">
           <p className="font-[family-name:var(--font-display)] text-lg font-bold">まだ記録がありません</p>
           <p className="mt-2 text-sm text-[var(--dim)]">
@@ -7344,12 +7405,12 @@ function VisitedMapSection({
           that pane. */}
       <div
         className={
-          (totalVisited > 0 || hasRiddenLines) && variant !== "spots"
+          (totalVisited > 0 || hasRiddenLines) && ledgerTab
             ? "xl:grid xl:grid-cols-[minmax(0,1fr)_24rem] xl:gap-x-6"
             : undefined
         }
       >
-      {(mapPaneBlockRendered(variant, totalVisited, hasRiddenLines)) && (
+      {(paneVisible || keepMapMounted) && (
         <>
           {/* Sticky map first — the exact same wrapper as the
               スポット tab's pinned map (sticky, -mx-4 full-bleed,
@@ -7367,7 +7428,7 @@ function VisitedMapSection({
               the fallback / failure states too. */}
           <div
             className={
-              fullscreen
+              !paneVisible ? "hidden" : fullscreen
                 ? "fixed inset-0 z-30 bg-[var(--bg)]"
                 : "sticky top-0 z-20 -mx-4 mt-2 bg-[var(--bg)] pb-2 pt-1 xl:col-start-1 xl:row-start-1"
             }
@@ -7382,7 +7443,9 @@ function VisitedMapSection({
                 className={`${fullscreen ? "h-full" : MAP_PANE_HEIGHT} w-full overflow-hidden bg-[var(--surface-alt)]`}
                 role="img"
                 aria-label={
-                  variant === "spots"
+                  variant === "diary"
+                    ? "選んだ日の日記の地図"
+                    : variant === "spots"
                     ? "絞り込み中のスポットをプロットした地図"
                     : mappable.length > 0
                       ? `通った市区町村${mappable.length}件の地図`
@@ -7390,6 +7453,11 @@ function VisitedMapSection({
                 }
                 aria-hidden={!basemapReady}
               />
+              {variant === "diary" && diary.entry?.status === "ok" && (
+                <p className="diary-map-status" data-bike={diary.items.some((item) => item.kind === "move" && item.mode === "bike") || undefined}>
+                  <i aria-hidden="true" />{shortDate(diary.entry.date)}　の動きを表示中
+                </p>
+              )}
               {showMapPane && fallbackPhase !== "gone" && (
                 <div
                   className={`pointer-events-none absolute inset-0 z-10 bg-[var(--surface-alt)] motion-safe:transition-opacity motion-safe:duration-500 ${
@@ -7447,7 +7515,7 @@ function VisitedMapSection({
               reader's own record. The empty state above covers
               that case instead. */}
           {(mapFailed || !showMapPane) &&
-            variant !== "spots" &&
+            ledgerTab &&
             (totalVisited > 0 || hasRiddenLines) && (
             <figure
               className="map-fade-in"
@@ -7479,6 +7547,12 @@ function VisitedMapSection({
               stays usable, and the static record-map image would
               be the wrong fallback here, so the text note takes
               the pane's place instead. */}
+          {mapFailed && variant === "diary" && (
+            <p className="px-4 text-sm text-[var(--dim)]">
+              日記の地図を読み込めませんでした。{" "}
+              <button type="button" className="underline" onClick={retryVisitedMap}>地図を再読み込み</button>
+            </p>
+          )}
           {mapFailed && variant === "spots" && (
             <div className="px-4 pt-1">
               <p className="text-sm text-[var(--dim)]">
@@ -7498,7 +7572,7 @@ function VisitedMapSection({
               </button>
             </div>
           )}
-          {mapFailed && showLiveMap && variant !== "spots" && (
+          {mapFailed && showLiveMap && ledgerTab && (
             <div className="px-4 pt-1">
               <p className="text-xs text-[var(--dim)]">
                 地図を読み込めなかったため、静止画で表示しています。通信が戻れば自動で地図に切り替わります。
@@ -7524,7 +7598,7 @@ function VisitedMapSection({
               above; the console carries the detail. Record tabs
               only — the スポット tab's dots do not need the
               boundary lines. */}
-          {variant !== "spots" && boundaryFailed && !mapFailed && showLiveMap && (
+          {ledgerTab && boundaryFailed && !mapFailed && showLiveMap && (
             <p className="px-4 pt-1 text-xs text-[var(--dim)]">
               境界データの一部を読み込めなかったため、地図の境界線が一部欠けています。
             </p>
@@ -7535,7 +7609,7 @@ function VisitedMapSection({
               conditions just because the live map is not up. The
               store retries on its own, and again when the browser
               reports the connection is back. */}
-          {variant !== "spots" && boundaryFailed && (mapFailed || !showLiveMap) && (
+          {ledgerTab && boundaryFailed && (mapFailed || !showLiveMap) && (
             <p className="px-4 pt-1 text-xs text-[var(--dim)]">
               境界データの一部を読み込めませんでした。通信が戻れば自動で再取得します。
             </p>
@@ -7550,6 +7624,12 @@ function VisitedMapSection({
               it (review round 1, finding 3). On the record tabs no
               children are passed, so this renders nothing. */}
           {children}
+          {selectedLedgerDay && (
+            <button type="button" className="mt-2 min-h-10 text-sm text-[var(--accent)] underline"
+              onClick={() => onOpenDiaryDate(selectedLedgerDay)}>
+              {shortDate(selectedLedgerDay)}の日記を見る
+            </button>
+          )}
 
           {/* Right under the map: the frame button, then the stats
               in one compact block (prefecture counts, progress, and
@@ -7558,7 +7638,7 @@ function VisitedMapSection({
               Record tabs only: the スポット tab keeps its own
               buttons and stats in App's スポット section below
               the map (unification, subtask 1460). */}
-          {variant !== "spots" && showLiveMap && !mapFailed && (
+          {ledgerTab && showLiveMap && !mapFailed && (
             <div className="mt-2 flex flex-wrap items-center gap-2 xl:col-start-1 xl:row-start-2">
               {/* Fitting the camera to the current municipality is
                   the 市区町村 tab's move; on the 路線 tab the row
@@ -7627,7 +7707,7 @@ function VisitedMapSection({
             </div>
           )}
 
-          {variant !== "spots" && (
+          {ledgerTab && paneVisible && (
           <div className="mt-2 xl:col-start-1 xl:row-start-3">
             {/* The stats under the map are split per tab (subtask
                 1482), like the 制覇グラフ below: the 市区町村 tab
@@ -7750,7 +7830,7 @@ function VisitedMapSection({
           {/* The municipality ledger belongs to the 市区町村 tab
               (tab split, subtask 1439); the 路線 tab renders the
               grouped ridden-lines list in this column instead. */}
-          {variant === "municipalities" && (
+          {variant === "municipalities" && paneVisible && (
           <>
           <div
             ref={ledgerPaneRef}
@@ -9762,7 +9842,13 @@ export function App() {
      every loaded dataset mount once, and a switch only flips
      which family is the hero and which is the ghost underlay —
      see RecordMapVariant in map-variant.ts. */
-  const [tab, setTab] = useState<"spots" | "map" | "lines" | "more">("spots");
+  const [tab, setTab] = useState<"spots" | "map" | "lines" | "diary" | "more">("spots");
+  const diary = useDiary(tab === "diary");
+  const [diaryFirst, setDiaryFirst] = useState<DiaryFirst | null>(null);
+  const openDiaryDate = (day: string) => {
+    diary.pick(day);
+    setTab("diary");
+  };
   /* Map fullscreen (subtask 1484): one shared flag for the shared
      map section, so switching tabs while fullscreen keeps the
      newly shown map fullscreen too — the bottom tab bar stays on
@@ -10319,7 +10405,7 @@ export function App() {
      fetched by id first: the map's point payload truncates the memo
      at 200 chars and carries no visited_at, so it must never seed
      the detail (or, worse, an edit) itself. */
-  const openDetailFromMap = (point: SpotMapPoint) => {
+  const openDetailFromMap = (point: Pick<SpotMapPoint, "id">) => {
     const onPage = pageSpots.find((s) => s.id === point.id);
     if (onPage) {
       openDetail(onPage, pageSpots.indexOf(onPage));
@@ -10713,10 +10799,14 @@ export function App() {
             list ride inside it as children, so the pinned map
             stays put while the list scrolls (review round 1,
             finding 3). */}
-        {(tab === "map" || tab === "lines" || tab === "spots") && (
+        {(tab === "map" || tab === "lines" || tab === "spots" || tab === "diary") && (
           <VisitedMapSection
             active
-            variant={tab === "spots" ? "spots" : tab === "lines" ? "lines" : "municipalities"}
+            variant={tab === "map" ? "municipalities" : tab}
+            diary={diary}
+            diaryFirst={diaryFirst}
+            onOpenDiaryDate={openDiaryDate}
+            theme={theme}
             deviceLoc={deviceLocation}
             cameraRequest={mapCameraRequest}
             onRetakeDeviceLocation={() => retakeMapDeviceLocation("visited")}
@@ -10729,6 +10819,12 @@ export function App() {
             fullscreen={mapFullscreen}
             onToggleFullscreen={toggleMapFullscreen}
           >
+            {tab === "diary" && <DiarySection model={diary} onOpenFirst={(record) => {
+              setDiaryFirst({ ...record });
+              setTab(record.kind === "municipality" ? "map" : record.kind === "line" ? "lines" : "spots");
+              const id = Number(record.refId);
+              if (record.kind === "spot" && Number.isInteger(id) && id > 0) openDetailFromMap({ id });
+            }} />}
             {/* ===== spot management (スポット tab) ===== */}
             {tab === "spots" && (
             <section aria-label="スポット管理" className="pt-3">
@@ -11244,7 +11340,12 @@ export function App() {
                     </p>
                     {selectedSpot.visited && selectedSpot.visited_at && (
                       <p className="mt-1.5 text-sm text-[var(--dim)]">
-                        {new Date(selectedSpot.visited_at).toLocaleDateString("ja-JP")} に訪問
+                        {new Date(selectedSpot.visited_at).toLocaleDateString("ja-JP")} に訪問{" "}
+                        <button type="button" className="min-h-10 underline" onClick={() => {
+                          if (selectedSpot.visited_at) {
+                            openDiaryDate(new Date(selectedSpot.visited_at).toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" }));
+                          }
+                        }}>日記を見る</button>
                       </p>
                     )}
                     {selectedSpot.tags.length > 0 && (
@@ -11624,6 +11725,11 @@ export function App() {
                     <path d="M8.5 20.5 10.2 16M15.5 20.5 13.8 16" />
                   </svg>
                 ),
+              },
+              {
+                key: "diary",
+                label: "日記",
+                icon: <DiaryIcon mode="book" />,
               },
               {
                 key: "more",

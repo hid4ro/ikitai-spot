@@ -13,8 +13,9 @@
 | diary_synthesis_20261127.md | 3者（ぴーたん・ふーたん・くろにゃん）のブレストを統合した設計の叩き台。本人の決定4点（1日の区切りは朝4時／仕事も普通に記録／バイク判定はDT01／ほか）を含む |
 | diary_step0_check_20261128.md | ステップ0（前提確認：位置ログの保存状態）の報告書 |
 | diary_step1_20261128.md | ステップ1（MVP：位置ログ＋台帳で定型日記を毎朝自動生成）の実施記録。パーサーと生成の仕様、観察期間で見るべき欠け・誤りのパターン |
-| scripts/generate_diary.py | 日記生成スクリプト（現行の稼働版） |
+| scripts/generate_diary.py | 日記の Markdown とスペース連携用 JSON を生成するスクリプト |
 | scripts/parse_fixes.py | 状態ファイル3件から位置fixを抽出・統合するパーサー |
+| scripts/transport.py | 位置fixから移動手段を判定するモジュール |
 | samples/2026-11-27.md | 日記の実物サンプル（移動の多い日：出勤・映画・帰宅） |
 | samples/2026-12-04.md | 日記の実物サンプル（直近の平日） |
 
@@ -31,3 +32,42 @@
 - くろこ先生：日記の組み込みデザイン（スペース内での置き場所・日別ビュー・ツーリングカード）と、スペース全体のデザインのリファイン。成果物はCodex先生へ渡せるデザイン仕様の形で。
 - Codex先生：データ連携と土台の実装（スペース側で日記を読んで表示できる状態、ステップ3のラベル付け）。バイク判定はDT01（バイク用Bluetoothインカム）の接続記録が本命だが、取得経路が未確定なら速度と道路移動からの推定で実装し、後から差し替えられる構造にすること。
 - 明日 2026-12-06 にひろむの初ツーリング（府中→八王子、ロイヤルエンフィールド東京ウエストへメンテナンス）があり、その走行がバイクとして記録される形を優先する。
+
+## Muse VM とスペースの連携
+
+Muse VM の `~/workspace/location-trivia/diary/scripts/` で、このディレクトリの `generate_diary.py` と `transport.py` を既存の `parse_fixes.py` と同じ場所に配置します。`diary-daily-generate` の実行コマンドは引き続き `python3 ~/workspace/location-trivia/diary/scripts/generate_diary.py` です。日付を引数に渡すと指定日を再生成できます。
+
+生成成功後に `~/workspace/location-trivia/diary/out/YYYY-MM-DD.json` を読み、スペース `xing-kitaisupotutotong-zhi` のオーナー認証済みアクション `saveDiary` の引数に JSON オブジェクトを渡します。同じ日付への再送は同じ日記を更新します。画面の「日記」からも、生成 JSON や既存の `YYYY-MM-DD.md` を取り込めます。
+
+```json
+{
+  "date": "2026-01-10",
+  "generatedAt": "2026-01-11T04:30:00+09:00",
+  "status": "ok",
+  "coverage": { "fixes": 10, "coveredMin": 30, "gapMin": 1410 },
+  "markdown": "# 自動日記 2026-01-10\n",
+  "digest": null,
+  "firsts": [],
+  "items": [
+    {
+      "kind": "move",
+      "start": "2026-01-11T01:00:00+09:00",
+      "end": "2026-01-11T01:30:00+09:00",
+      "mode": "bike",
+      "modeSource": "estimate",
+      "distanceKm": 12.5,
+      "fromMunicipality": "出発地",
+      "toMunicipality": "目的地",
+      "path": []
+    }
+  ]
+}
+```
+
+`date` の04:00から翌04:00までが1日です。時刻はオフセット付き ISO 8601、地図の経路は `[経度, 緯度]` の配列です。データには日記の本文と位置情報が含まれるため、生成した JSON は VM からオーナー専用アクションに渡します。生成失敗をカレンダーに表示する場合は、送信側から同じ日付で `status: "failed"`、`markdown: ""`、`items: []` を渡せます。細かい型は [saveDiary のスキーマ](../../shared/diary.ts)を参照してください。
+
+### バイク判定
+
+DT01 の取得を接続するまでは、日付ごとの `~/workspace/location-trivia/diary/inputs/YYYY-MM-DD/motorcycle.json` に走行の手掛かりを置けます。内容は `{"from":"出発地の住所の一部","to":"目的地の住所の一部"}` または `{"startedAt":"オフセット付き開始時刻","endedAt":"オフセット付き終了時刻"}` です。位置fixに時刻または住所が一致し、速度と距離の条件を満たす移動区間が「バイク?」になります。走行の手掛かりがない車両速度の区間は「道路移動」と表示します。
+
+鉄道照合には VM の `~/workspace/location-trivia/railways/lines_asset.json` を使います。別の場所にある場合は `--railways` で指定できます。DT01 の接続ログの取得が決まったら `classify` の `dt01_connected(start, end)` に接続します。

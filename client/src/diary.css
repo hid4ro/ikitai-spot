@@ -1,0 +1,100 @@
+.diary-panel { padding-block: 12px 24px; color: var(--text); font-size: 15px; line-height: 1.55; font-variant-numeric: tabular-nums; }
+.diary-panel button, .diary-panel input, .diary-panel summary { min-height: 40px; }
+.diary-dates { display: flex; align-items: stretch; gap: 8px; margin-block-end: 12px; }
+.diary-date-strip { min-width: 0; display: flex; flex: 1; gap: 4px; overflow-x: auto; padding: 4px; }
+.diary-date-strip button { flex: 0 0 42px; border: 1px solid var(--border); border-radius: 10px; padding: 4px 0; display: grid; justify-items: center; font-size: 12px; color: var(--dim); }
+.diary-date-strip button strong { color: var(--text); font-size: 16px; }
+.diary-date-strip button[data-missing] { border-style: dashed; }
+.diary-date-strip button[aria-current] { background: var(--accent-soft); border-color: var(--accent); }
+.diary-dots { min-height: 10px; display: flex; align-items: center; gap: 3px; }
+.diary-dots i, .diary-legend i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+.diary-calendar { padding: 0 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 10px; }
+.diary-tour { display: block; width: 100%; padding: 12px 14px; margin-block: 12px; text-align: left; border-radius: 18px; background: var(--tour-bg); color: var(--tour-ink); }
+.diary-tour[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--tour-line); }
+.diary-tour-header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; align-items: center; color: var(--tour-dim); font-size: 12px; }
+.diary-tour-tag { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 9px; color: var(--tour-tag-ink); background: var(--tour-line); font-weight: 700; }
+.diary-tour-route { display: block; font-size: 22px; font-weight: 900; margin-block: 6px; overflow-wrap: anywhere; }
+.diary-tour-route span { color: var(--tour-line); }
+.diary-tour-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--tour-rule); padding-top: 8px; color: var(--tour-dim); font-size: 12px; }
+.diary-tour-stats > span + span { border-left: 1px solid var(--tour-rule); padding-left: 8px; }
+.diary-tour-stats strong { color: var(--tour-ink); display: block; font-size: clamp(16px, 5vw, 22px); font-weight: 900; }
+.diary-tour-stats small, .diary-total small { font-size: 12px; }
+.diary-total { display: flex; justify-content: space-between; align-items: end; gap: 8px; margin-block: 12px 8px; color: var(--dim); font-size: 13px; }
+.diary-total strong { display: block; font-size: 30px; font-weight: 900; color: var(--text); }
+.diary-mix { display: flex; gap: 2px; height: 8px; overflow: hidden; border-radius: 8px; }
+.diary-gap-fill { background: repeating-linear-gradient(135deg, var(--gap) 0 3px, var(--surface) 3px 6px); }
+.diary-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-block: 6px 12px; font-size: 12px; color: var(--dim); }
+.diary-legend i { margin-inline-end: 4px; }
+.diary-firsts { margin-block: 16px; }
+.diary-firsts h3 { font-weight: 700; }
+.diary-firsts p, .diary-message { color: var(--dim); font-size: 13px; margin-block: 8px; }
+.diary-firsts > div { display: flex; overflow-x: auto; gap: 6px; padding: 4px; }
+.diary-firsts button { flex-shrink: 0; border-radius: 999px; color: var(--text); background: var(--signal-bg); padding: 0 8px; font-size: 12px; }
+.diary-timeline { margin-block: 12px; }
+.diary-timeline li { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: start; gap: 12px; padding: 0 0 8px; }
+.diary-timeline time { color: var(--dim); font-size: 12px; text-align: right; padding-block-start: 8px; }
+.diary-timeline li > :nth-child(2) { position: relative; }
+.diary-timeline li > :nth-child(2)::before { content: ""; position: absolute; left: -7px; top: 0; bottom: -8px; border-left: 1px solid var(--border); }
+.diary-timeline li[data-kind="gap"] > span { color: var(--dim); padding-block: 8px; font-size: 13px; }
+.diary-timeline li[data-kind="gap"] > span::before { border-left-style: dashed; }
+.diary-stay { border: 1px solid var(--border); border-radius: 14px; padding: 8px 10px; background: var(--surface); text-align: left; }
+.diary-stay strong, .diary-stay span { display: block; overflow-wrap: anywhere; }
+.diary-stay span { color: var(--dim); font-size: 12px; }
+.diary-move { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; text-align: left; font-size: 13px; }
+.diary-mode { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--move-color); border-radius: 999px; padding: 2px 8px; }
+.diary-mode svg { color: var(--move-color); }
+.diary-move[aria-pressed="true"] .diary-mode { background: color-mix(in srgb, var(--move-color) 35%, var(--surface)); }
+.diary-text { margin-block: 8px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); padding-inline: 12px; }
+.diary-text summary { cursor: pointer; padding-block: 8px; font-weight: 700; }
+.diary-text p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diary-text button { text-decoration: underline; margin-inline-end: 8px; }
+.diary-import { display: block; margin-top: 16px; font-size: 13px; }
+.diary-import input { display: block; max-width: 100%; }
+.diary-map-status { position: absolute; z-index: 11; top: 8px; left: 8px; color: var(--text); background: var(--surface); border-radius: 14px; padding: 5px 9px; font-size: 13px; }
+.diary-map-status i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--diary-location); margin-inline-end: 5px; }
+.diary-map-status[data-bike] i { background: var(--mode-bike); }
+:root {
+  --accent-soft: #dcebdd;
+  --mode-train: #14532d;
+  --mode-walk: #7d8f83;
+  --mode-road: #475569;
+  --mode-bike: #ea580c;
+  --mode-unknown: #b8c2b9;
+  --gap: #d7ded2;
+  --tour-bg: #14532d;
+  --tour-ink: #f4f6f1;
+  --tour-dim: #a7c4ae;
+  --tour-line: #fb923c;
+  --tour-rule: rgb(244 246 241 / 14%);
+  --tour-tag-ink: #291604;
+  --diary-location: #2563eb;
+  --diary-stay: #fdfefb;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --accent-soft: #1f3a26;
+    --mode-train: #4ade80;
+    --mode-walk: #9aa79c;
+    --mode-road: #94a3b8;
+    --mode-bike: #fb923c;
+    --mode-unknown: #4a564c;
+    --gap: #333d34;
+    --tour-bg: #0b2414;
+    --tour-ink: #eef3ec;
+    --tour-dim: #8fb39a;
+    --tour-rule: rgb(238 243 236 / 12%);
+  }
+}
+:root[data-theme="dark"] {
+  --accent-soft: #1f3a26;
+  --mode-train: #4ade80;
+  --mode-walk: #9aa79c;
+  --mode-road: #94a3b8;
+  --mode-bike: #fb923c;
+  --mode-unknown: #4a564c;
+  --gap: #333d34;
+  --tour-bg: #0b2414;
+  --tour-ink: #eef3ec;
+  --tour-dim: #8fb39a;
+  --tour-rule: rgb(238 243 236 / 12%);
+}

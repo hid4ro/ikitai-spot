@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-自動日記ステップ1：定型日記ジェネレータ
+自動日記：定型日記ジェネレータ
 
 parse_fixes.py が出した fixes.jsonl と台帳（seen_*）から、AI文面を使わず
 定型文で1日分の日記を組み立てる。1日の区切りは朝4時（04:00〜翌04:00）。
@@ -16,17 +16,21 @@ parse_fixes.py が出した fixes.jsonl と台帳（seen_*）から、AI文面�
 使い方:
   python3 generate_diary.py                 # 前日分（04:00区切り）を生成
   python3 generate_diary.py 2026-11-27      # 指定日分を生成
-出力: ~/workspace/location-trivia/diary/YYYY-MM-DD.md（同日再実行は上書き＝冪等）
+出力: ~/workspace/location-trivia/diary/YYYY-MM-DD.md と out/YYYY-MM-DD.json
 """
 
+import argparse
 import json
 import math
 import re
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+
+from transport import classify, load_railways, load_ride_hint
 
 JST = timezone(timedelta(hours=9))
 BASE = Path.home() / "workspace"
@@ -68,6 +72,7 @@ def load_fixes():
         f = json.loads(line)
         f["ts"] = datetime.fromisoformat(f["ts"])
         f["ts_end"] = datetime.fromisoformat(f["ts_end"])
+        f["address"] = clean_address(f.get("address"))
         fixes.append(f)
     return fixes
 
@@ -98,6 +103,9 @@ def segment(fixes):
     items = []  # {"kind": "stay"|"transit", "fixes": [...]}
     buf = []
     for c in clusters:
+        if buf and (c[0]["ts"] - buf[-1]["ts_end"]).total_seconds() / 60 >= GAP_MIN:
+            items.append({"kind": "transit", "fixes": buf})
+            buf = []
         span_min = (c[-1]["ts_end"] - c[0]["ts"]).total_seconds() / 60
         if span_min >= STAY_MIN_MIN:
             if buf:
@@ -109,6 +117,24 @@ def segment(fixes):
     if buf:
         items.append({"kind": "transit", "fixes": buf})
     return items
+
+
+def clean_address(address):
+    return re.split(r"[。．、\s（(]*端末の返した住所欄は", address, maxsplit=1)[0].strip() or None if address else None
+
+
+def address_parts(address):
+    if not address:
+        return "", "不明な場所"
+    local = re.sub(r"^(?:東京都|北海道|京都府|大阪府|[^\s]{2,3}県)", "", address)
+    match = re.match(r"^(.+?[市区町村])(.+)$", local)
+    municipality, rest = match.groups() if match else (local, "")
+    if rest.startswith("市"):
+        municipality, rest = municipality + "市", rest[1:]
+    building = re.search(r"[0-9０-９][\s　]+([^\d０-９].+)$", rest)
+    district = re.match(r"^.*?([0-9０-９]+丁目)", rest)
+    place = building.group(1).strip() if building else district.group() if district else re.split(r"[0-9０-９]", rest)[0]
+    return municipality, place.strip() or municipality
 
 
 def stay_label(fixes):
@@ -152,12 +178,12 @@ def load_ledger(day):
     return out
 
 
-def build(day_str, now):
+def build(day_str, now, *, day_data=None, railways=None, ride_hint=None, dt01_connected=None):
     day = date.fromisoformat(day_str)
     win_start = datetime.combine(day, time(4, 0), JST)
     win_end = win_start + timedelta(days=1)
-    eff_end = min(win_end, now)  # 生成時点でまだ終わっていない日は「ここまで」
-    fixes = [f for f in load_fixes() if win_start <= f["ts"] < win_end]
+    eff_end = max(win_start, min(win_end, now))  # 生成時点でまだ終わっていない日は「ここまで」
+    fixes = [dict(f, ts_end=min(f["ts_end"], eff_end)) for f in load_fixes() if win_start <= f["ts"] < eff_end]
     ledger = load_ledger(day_str)
 
     # 文字起こしダイジェスト（inputs/<日付>/transcript_digest.md があれば取り込む）
@@ -181,7 +207,12 @@ def build(day_str, now):
     lines.append("")
 
     # ---- 概要と時系列 ----
+    items_for_space = []
+    covered_min = 0
+    gap_min = (eff_end - win_start).total_seconds() / 60
     if not fixes:
+        if win_start < eff_end:
+            items_for_space.append({"kind": "gap", "start": win_start.isoformat(), "end": eff_end.isoformat()})
         lines.append("## 概要")
         lines.append("- この日の位置記録は取得できませんでした（未取得）。fix 0件です。")
         lines.append("")
@@ -238,20 +269,30 @@ def build(day_str, now):
             events.append((a, "gap", (a, b)))
         events.sort(key=lambda e: e[0])
         prev_stay_name = None
+        prev_stay_address = None
         for _, kind, obj in events:
             if kind == "gap":
                 a, b = obj
                 lines.append("- " + fmt_t(a) + "〜" + fmt_t(b) + " 記録なし（位置が取得できなかった時間帯）")
+                items_for_space.append({"kind": "gap", "start": a.isoformat(), "end": b.isoformat()})
                 continue
             it = obj
             fs = it["fixes"]
             t0, t1 = fs[0]["ts"], fs[-1]["ts_end"]
+            interval = {"start": t0.isoformat(), "end": t1.isoformat()}
             if it["kind"] == "stay":
                 name, addr = stay_label(fs)
                 label = name if name else "不明な場所"
                 detail = "（" + addr + "）" if addr and addr != name else ""
                 lines.append("- " + fmt_t(t0) + "〜" + fmt_t(t1) + " " + label + "に滞在" + detail)
                 prev_stay_name = label
+                prev_stay_address = addr
+                municipality, place = address_parts(addr)
+                items_for_space.append({
+                    "kind": "stay", **interval, "place": ("自宅" if name == "自宅" else place)[:100],
+                    "address": (addr or "")[:250], "municipality": municipality[:100], "isHome": name == "自宅",
+                    "lat": sum(f["lat"] for f in fs) / len(fs), "lng": sum(f["lng"] for f in fs) / len(fs),
+                })
             else:
                 dist_km = 0.0
                 for a, b in zip(fs, fs[1:]):
@@ -259,6 +300,18 @@ def build(day_str, now):
                 dur = (t1 - t0).total_seconds() / 60
                 from_addr = fs[0]["address"] or prev_stay_name or "不明"
                 to_addr = fs[-1]["address"] or "不明"
+                if t0 < t1:
+                    travel_origin = fs[0]["address"] or prev_stay_address
+                    mode, source, line_name = classify(fs, travel_origin or from_addr, to_addr, railways, ride_hint, dt01_connected)
+                    movement = {
+                        "kind": "move", **interval, "mode": mode, "modeSource": source, "distanceKm": round(dist_km, 3),
+                        "fromMunicipality": address_parts(travel_origin)[0][:100],
+                        "toMunicipality": address_parts(fs[-1]["address"])[0][:100],
+                        "path": [[round(f["lng"], 5), round(f["lat"], 5)] for f in fs],
+                    }
+                    if line_name:
+                        movement["lineName"] = line_name[:100]
+                    items_for_space.append(movement)
                 lines.append("- " + fmt_t(t0) + "〜" + fmt_t(t1) + " 移動: " + from_addr +
                              " → " + to_addr + "（約" + format(dist_km, ".1f") + "km、" + fmt_dur(dur) + "）")
         lines.append("")
@@ -293,22 +346,71 @@ def build(day_str, now):
     lines.append("※ 台帳の日付は暦日（00:00区切り）で記録されているため、04:00区切りの")
     lines.append("　 この日記とは最大で4時間ずれます。深夜0〜4時の「初めて」は前日側の")
     lines.append("　 日記に載る場合があります。")
+    if day_data is not None:
+        day_data.update({
+            "date": day_str, "generatedAt": now.isoformat(), "status": "ok",
+            "coverage": {"fixes": len(fixes), "coveredMin": max(0, covered_min), "gapMin": gap_min},
+            "digest": digest_text or None,
+            "firsts": ([{"kind": "municipality", "label": name} for name, _ in ledger["places"]] +
+                       [{"kind": "municipality", "label": city + " " + ward} for city, ward in ledger["wards"]] +
+                       [{"kind": "line", "label": name} for name in ledger["lines"]]),
+            "items": items_for_space,
+        })
     return "\n".join(lines) + "\n"
+
+
+def write_atomic(path, content):
+    tmp = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(content)
+        Path(tmp.name).replace(path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def main():
     now = datetime.now(JST)
-    if len(sys.argv) > 1:
-        day_str = sys.argv[1]
-    else:
-        day_str = (now - timedelta(days=1)).date().isoformat()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("day", nargs="?", type=date.fromisoformat, default=(now - timedelta(days=1)).date())
+    parser.add_argument("--railways", type=Path, help="optional path to the existing railway GeoJSON asset")
+    args = parser.parse_args()
+    day_str = args.day.isoformat()
     # パーサーを先に回して最新の fixes.jsonl を使う
-    subprocess.run([sys.executable, str(DIARY_DIR / "scripts" / "parse_fixes.py")],
+    subprocess.run([sys.executable, str(Path(__file__).with_name("parse_fixes.py"))],
                    check=True, capture_output=True)
-    text = build(day_str, now)
+
+    railways = None
+    paths = [args.railways] if args.railways else [
+        BASE / "location-trivia" / "railways" / "lines_asset.json",
+        Path(__file__).resolve().parents[3] / "client" / "src" / "assets" / "visited-lines.ts",
+    ]
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            railways = load_railways(path)
+            break
+        except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
+            print(f"鉄道データを読み込めませんでした: {path}: {error}", file=sys.stderr)
+
+    win_start = datetime.combine(args.day, time(4), JST)
+    ride_hint = None
+    try:
+        ride_hint = load_ride_hint(INPUTS_DIR / day_str / "motorcycle.json", win_start, win_start + timedelta(days=1))
+    except (OSError, ValueError) as error:
+        print(f"バイク走行の手掛かりを読み込めませんでした: {error}", file=sys.stderr)
+
+    payload = {}
+    text = build(day_str, now, day_data=payload, railways=railways, ride_hint=ride_hint)
     out = DIARY_DIR / (day_str + ".md")
-    out.write_text(text, encoding="utf-8")
+    write_atomic(out, text)
     print("wrote " + str(out))
+
+    payload["markdown"] = text
+    sidecar = FIXES.with_name(day_str + ".json")
+    write_atomic(sidecar, json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n")
+    print("wrote " + str(sidecar))
 
 
 if __name__ == "__main__":
