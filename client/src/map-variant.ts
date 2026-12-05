@@ -205,10 +205,14 @@ export type VariantPaintMap = {
 export function applyVariantPaint(
   map: VariantPaintMap,
   variant: RecordMapVariant,
+  opacityDuration?: number,
 ): void {
   const ops = variantPaintOps(variant);
   for (const op of ops.paint) {
     if (map.getLayer(op.layer)) {
+      if (opacityDuration !== undefined && op.name.endsWith("-opacity")) {
+        map.setPaintProperty(op.layer, `${op.name}-transition`, { duration: opacityDuration, delay: 0 });
+      }
       map.setPaintProperty(op.layer, op.name, op.value);
     }
   }

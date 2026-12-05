@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -104,7 +105,6 @@ import {
 import {
   firstLineByOperator,
   groupLinesByOperator,
-  nearestRiddenLine,
   operatorOfLine,
   UNKNOWN_OPERATOR_GROUP,
 } from "./line-focus";
@@ -146,12 +146,7 @@ import {
   type PressSnapshot,
 } from "./tap-guard";
 import {
-  autoFitGate,
-  autoFitMayApply,
-  autoFitMayPublishLocation,
   consumeRecordRetakeCameraRequest,
-  createAutoFitRuns,
-  createAutoFitShots,
   createSharedLocationPublisher,
   fitBoundsPadding,
   focusCameraPlan,
@@ -182,6 +177,36 @@ function mapSheetHeightPx(): number {
   if (typeof window === "undefined" || window.matchMedia("(min-width: 900px)").matches) return 0;
   const sheet = document.querySelector(".map-stage-sheet");
   return sheet ? Math.max(0, window.innerHeight - sheet.getBoundingClientRect().top) : 0;
+}
+
+const mapModes = ["spots", "map", "lines", "diary"] as const;
+type MapMode = (typeof mapModes)[number];
+const sheetLevelNames = ["地図だけ", "半分", "リスト"] as const;
+
+function moveMapCamera(map: MapLibreLike, options: Record<string, unknown>) {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (map.jumpTo) map.jumpTo(options);
+    else map.flyTo({ ...options, duration: 0 });
+  } else {
+    map.flyTo({ duration: 600, ...options });
+  }
+}
+
+function fitMapCamera(
+  map: MapLibreLike,
+  bounds: [[number, number], [number, number]],
+  options: Record<string, unknown>,
+) {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const camera = map.cameraForBounds?.(bounds, options);
+    if (camera && map.jumpTo) {
+      map.jumpTo(camera);
+      return;
+    }
+    map.fitBounds(bounds, { ...options, duration: 0 });
+    return;
+  }
+  map.fitBounds(bounds, { duration: 600, ...options });
 }
 
 function MapFullscreenButton({
@@ -434,9 +459,6 @@ function drawCurrentLocationMarker(
     ],
   });
   if (pan) {
-    const reduceMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     /* A deliberate pan first stops whatever camera animation the
        previous tab left running (review round 1, finding 7). */
     try {
@@ -444,7 +466,7 @@ function drawCurrentLocationMarker(
     } catch {
       /* stopping is best-effort */
     }
-    map.flyTo({ center: [lng, lat], duration: reduceMotion ? 0 : 800 });
+    moveMapCamera(map, { center: [lng, lat] });
   }
 }
 
@@ -3032,31 +3054,38 @@ function clearFocusGeometry(map: MapLibreLike) {
 function trackIntersectsViewport(
   geometry: GeoJsonLineGeometry,
   west: number, south: number, east: number, north: number,
+  project?: (point: [number, number]) => { x: number; y: number },
 ): boolean {
-  const paths = geometry.coordinates;
-  return paths.some((path) => path.some(([x, y], index) => {
-    if (x >= west && x <= east && y >= south && y <= north) return true;
-    const previous = path[index - 1];
-    if (!previous) return false;
-    const dx = x - previous[0];
-    const dy = y - previous[1];
-    let entry = 0;
-    let exit = 1;
-    for (const [direction, distance] of [
-      [-dx, previous[0] - west], [dx, east - previous[0]],
-      [-dy, previous[1] - south], [dy, north - previous[1]],
-    ] as const) {
-      if (direction === 0) {
-        if (distance < 0) return false;
-      } else if (direction < 0) {
-        entry = Math.max(entry, distance / direction);
-      } else {
-        exit = Math.min(exit, distance / direction);
+  return geometry.coordinates.some((track) => {
+    const path = project ? track.map(([lng, lat]) => {
+      const { x, y } = project([lng!, lat!]);
+      return [x, y];
+    }) : track;
+    return path.some(([x, y], index) => {
+      if (x === undefined || y === undefined) return false;
+      if (x >= west && x <= east && y >= south && y <= north) return true;
+      const [priorX, priorY] = path[index - 1] ?? [];
+      if (priorX === undefined || priorY === undefined) return false;
+      const dx = x - priorX;
+      const dy = y - priorY;
+      let entry = 0;
+      let exit = 1;
+      for (const [direction, distance] of [
+        [-dx, priorX - west], [dx, east - priorX],
+        [-dy, priorY - south], [dy, north - priorY],
+      ] as const) {
+        if (direction === 0) {
+          if (distance < 0) return false;
+        } else if (direction < 0) {
+          entry = Math.max(entry, distance / direction);
+        } else {
+          exit = Math.min(exit, distance / direction);
+        }
+        if (entry > exit) return false;
       }
-      if (entry > exit) return false;
-    }
-    return true;
-  }));
+      return true;
+    });
+  });
 }
 
 function VisitedMapSection({
@@ -3810,17 +3839,6 @@ function VisitedMapSection({
      no Pixel position — the spots framing effect leaves the
      camera alone without one, so the record tab's view would
      otherwise linger. Instant, like the mount. */
-  const resetSpotsCamera = (map: MapLibreLike) => {
-    const { center, zoom } = spotsInitialCamera(
-      mapContainerRef.current?.clientWidth ?? 0,
-    );
-    try {
-      stopCamera(map);
-      map.flyTo({ center: [center.lng, center.lat], zoom, duration: 0 });
-    } catch {
-      /* framing is a cue; a failure leaves the current view */
-    }
-  };
   const [locBusy, setLocBusy] = useState(false);
   /* Busy flag for this tab's own 「Pixelの位置を取り直す」 button
      (separate from locBusy, which belongs to the frame button). */
@@ -3947,18 +3965,18 @@ function VisitedMapSection({
         drawCurrentLocationMarker(map, frameLoc.lat, frameLoc.lng, false);
         const bounds = hit ? geometryBounds(hit.geometry) : null;
         if (bounds) {
-          map.fitBounds(bounds, {
+          fitMapCamera(map, bounds, {
             padding: mapFitPadding(),
             maxZoom: 15,
-            duration: reduceMotion ? 0 : 1200,
+            duration: reduceMotion ? 0 : 600,
           });
         } else {
-          map.fitBounds(
+          fitMapCamera(map,
             [
               [frameLoc.lng - 0.04, frameLoc.lat - 0.03],
               [frameLoc.lng + 0.04, frameLoc.lat + 0.03],
             ],
-            { padding: mapFitPadding(), maxZoom: 15, duration: reduceMotion ? 0 : 1200 },
+            { padding: mapFitPadding(), maxZoom: 15, duration: reduceMotion ? 0 : 600 },
           );
         }
         /* The fit landed on the camera (the tab guard above
@@ -3978,332 +3996,6 @@ function VisitedMapSection({
      initial camera instead of leaving the スポット tab's view.
      Falls back to the whole-country camera when nothing is
      placeable. */
-  const frameVisitedBounds = (
-    onApplied?: () => void,
-    mayApply?: () => boolean,
-  ) => {
-    withLiveMapRef.current((map) => {
-      if (variantRef.current === "spots" || variantRef.current === "diary") return;
-      /* The fallback belongs to the run that started it: when
-         that run's tab is no longer showing — the reader moved
-         市区町村 → 路線 and the 路線 fit already landed — or a
-         newer run superseded it, or the tab's focus was
-         picked, this fit must not fire on the tab now showing
-         (review round 3, finding 2). */
-      if (mayApply && !mayApply()) return;
-      try {
-        stopCamera(map);
-        let minLng = Infinity;
-        let minLat = Infinity;
-        let maxLng = -Infinity;
-        let maxLat = -Infinity;
-        for (const m of municipalitiesRef.current) {
-          const point = representativePoint(m);
-          if (!point) continue;
-          if (point.lng < minLng) minLng = point.lng;
-          if (point.lat < minLat) minLat = point.lat;
-          if (point.lng > maxLng) maxLng = point.lng;
-          if (point.lat > maxLat) maxLat = point.lat;
-        }
-        const reduceMotion =
-          typeof window !== "undefined" &&
-          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        if (Number.isFinite(minLng)) {
-          if (minLng === maxLng && minLat === maxLat) {
-            minLng -= 0.04;
-            maxLng += 0.04;
-            minLat -= 0.03;
-            maxLat += 0.03;
-          }
-          map.fitBounds(
-            [
-              [minLng, minLat],
-              [maxLng, maxLat],
-            ],
-            { padding: mapFitPadding(), maxZoom: 15, duration: reduceMotion ? 0 : 1200 },
-          );
-        } else {
-          resetSpotsCamera(map);
-        }
-        /* The fallback fit landed: same spend-on-apply rule
-           as the primary framing (v89 review round 2,
-           finding 1). */
-        onApplied?.();
-      } catch {
-        /* framing is best-effort; a failure leaves the current view */
-      }
-    });
-  };
-  const frameVisitedBoundsRef = useRef(frameVisitedBounds);
-  frameVisitedBoundsRef.current = frameVisitedBounds;
-  /* The 路線 tab's default framing (subtask 1483): fit the camera
-     to the whole extent of the recorded line nearest the current
-     location, so the full line is in view at the tab's default
-     scale. With no recorded line to place (no rides, or none
-     resolving to a geometry), a small box around the location
-     itself is fitted instead — the same box the municipality
-     framing uses when no boundary contains the position. Returns
-     whether a location was found at all, so the caller can fall
-     back to the visited bounds when there is none. Runs only
-     while the 路線 tab is showing: a location read that outlives
-     a tab switch must not yank the new tab's camera. */
-  const frameNearestRiddenLine = async (
-    onApplied?: () => void,
-    mayApply?: () => boolean,
-    publish?: (loc: {
-      lat: number;
-      lng: number;
-      label: string;
-      capturedAtMs: number;
-    }) => boolean,
-  ): Promise<boolean> => {
-    const loc = await resolveCurrentLocation();
-    if (!loc) {
-      return false;
-    }
-    /* Same publish rule as frameCurrentMunicipality above
-       (review rounds 4–6): a superseded run's read — or a
-       held read whose capture is older than the position
-       already adopted — never reaches the shared location,
-       and a refused publish no longer stops the framing:
-       the fit continues on the position already adopted
-       while the run is still valid (round 6, P2-2). */
-    const published = publish ? publish(loc) : publishSharedLocation(loc);
-    const frameLoc = resolveFrameLocation(
-      loc,
-      published,
-      currentLocRef.current,
-    );
-    if (!frameLoc) return true;
-    const nearest = nearestRiddenLine(
-      { lat: frameLoc.lat, lng: frameLoc.lng },
-      riddenRowsRef.current,
-      RIDDEN_LINE_GEOMETRIES,
-      LINE_KEY_BY_NAME,
-    );
-    const reduceMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    withLiveMapRef.current((map) => {
-      if (variantRef.current !== "lines") return;
-      /* Same late-landing refusal as the municipality
-         framing: a pick made while the read was out, or a
-         newer 路線 run from a tab round trip, retires this
-         run before it can move the camera (review round 3,
-         finding 1). */
-      if (mayApply && !mayApply()) return;
-      try {
-        stopCamera(map);
-        ensureFocusListenersRef.current(map);
-        drawCurrentLocationMarker(map, frameLoc.lat, frameLoc.lng, false);
-        let [[minLng, minLat], [maxLng, maxLat]] = nearest?.bounds ?? [
-          [frameLoc.lng - 0.04, frameLoc.lat - 0.03],
-          [frameLoc.lng + 0.04, frameLoc.lat + 0.03],
-        ];
-        if (minLng === maxLng && minLat === maxLat) {
-          minLng -= 0.04;
-          maxLng += 0.04;
-          minLat -= 0.03;
-          maxLat += 0.03;
-        }
-        map.fitBounds(
-          [
-            [minLng, minLat],
-            [maxLng, maxLat],
-          ],
-          { padding: mapFitPadding(), maxZoom: 15, duration: reduceMotion ? 0 : 1200 },
-        );
-        /* The fit landed on the camera (the lines tab guard
-           above passed): the auto-fit caller spends its one
-           shot here. A run the guard dropped — the reader
-           left for 市区町村 while the location read was out —
-           never reaches this line, so its shot survives for
-           the return visit (v89 review round 2, finding 1). */
-        onApplied?.();
-      } catch {
-        /* framing is best-effort; a failure leaves the current view */
-      }
-    });
-    return true;
-  };
-  /* The record tabs' one-shot default framing: the 路線 tab fits
-     the recorded line nearest the current location (subtask
-     1483), the 市区町村 tab fits the municipality the reader is
-     in. Returns whether a location was found at all. onApplied
-     is forwarded to whichever framing runs: it fires from
-     inside the live-map callback, once the fit has actually
-     been issued to the camera (v89 review round 2, finding 1).
-     mayApply is forwarded the same way: the framing consults
-     it inside that callback, at the moment the fit would be
-     issued, and drops the fit when the run is no longer valid
-     (v89 review round 3, findings 1–2). publish is consulted
-     earlier, the moment the location read lands: it is the
-     auto-fit effect's composition of the run-currency check
-     (a superseded run discards its read before it can
-     rewrite the shared location the スポット tab plots
-     from, round 4) and the single shared publisher (a held
-     read whose capture is older than the position already
-     adopted is refused the same way, rounds 5–6). A refused
-     publish does not stop the framing: the fit continues on
-     the adopted position while the run is still valid
-     (round 6, P2-2). */
-  const frameRecordDefault = (
-    onApplied?: () => void,
-    mayApply?: () => boolean,
-    publish?: (loc: {
-      lat: number;
-      lng: number;
-      label: string;
-      capturedAtMs: number;
-    }) => boolean,
-  ): Promise<boolean> => {
-    if (variantRef.current === "lines")
-      return frameNearestRiddenLine(onApplied, mayApply, publish);
-    return frameCurrentMunicipality(false, onApplied, mayApply, publish);
-  };
-  const frameRecordDefaultRef = useRef(frameRecordDefault);
-  frameRecordDefaultRef.current = frameRecordDefault;
-  /* One-shot default framing state, one shot PER record tab
-     (map-framing.ts): the tabs' initializations are independent
-     (v89 review round 1, finding 1) — consuming 市区町村's shot
-     must not spend 路線's, or 路線 would open on whatever
-     camera 市区町村 left behind. */
-  const autoFitShotsRef = useRef(createAutoFitShots());
-  /* Run tokens for the same framing (map-framing.ts): each
-     run the effect starts takes the tab's next token, which
-     supersedes the tab's earlier runs — a 路線 run started
-     before a 市区町村 round trip can no longer land after
-     the run the return visit started (v89 review round 3,
-     finding 1). */
-  const autoFitRunsRef = useRef(createAutoFitRuns());
-  /* The shared location's publisher lives next to the
-     spotLoc state above (v89 review round 6, P2-1): every
-     adoption route funnels through publishSharedLocation,
-     so the framing reads are no longer the only writers
-     that move the freshness bar. */
-  useEffect(() => {
-    /* The スポット tab owns the camera while it is showing
-       (unification, subtask 1460): its framing effect fits
-       location + nearest, so the record auto-fit stays pending
-       — without consuming its one shot — until a record tab is
-       entered. This effect is the ONE entry point for the
-       record tabs' initial framing (v89 review round 1,
-       finding 3): it waits for the map AND for both ledgers
-       before framing starts, so a slow ridden-lines ledger
-       can no longer let an empty-ledger framing win the race
-       through a side path. The variant-change effect below
-       therefore does no framing of its own — when the map is
-       not ready yet this effect simply stays pending and runs
-       when mapReady rises. Whether the shot may run, must
-       wait, or is spent without framing is autoFitGate's call
-       (map-framing.ts): it reads THIS tab's own picked focus
-       only, so a municipality picked on the 市区町村 tab no
-       longer spends — or suppresses — the 路線 tab's first
-       fit (v89 review round 2, finding 1). */
-    if (!ledgerTab) return;
-    if (autoFitShotsRef.current.used(variant)) return;
-    const gate = autoFitGate(variant, {
-      mapFailed,
-      mapReady: mapReady !== 0,
-      visitedPending: visitedQuery.isPending,
-      riddenPending: riddenQuery.isPending,
-      focusPicked: {
-        municipalities: focusedIdRef.current !== null,
-        /* A picked unridden line counts as a picked focus too
-           (subtask 1623): an entry auto-fit must not overwrite
-           its fit, the same as a ridden line's. */
-        lines:
-          focusedLineIdRef.current !== null ||
-          focusedUnriddenLineKeyRef.current !== null,
-      },
-    });
-    if (gate === "wait") return;
-    if (gate === "spend-without-framing") {
-      autoFitShotsRef.current.consume(variant);
-      return;
-    }
-    /* The shot is spent only when a fit actually lands on the
-       camera: spendShot rides into the framing functions and
-       fires from inside their live-map callbacks, past their
-       tab guards. A run the reader's tab switch drops on the
-       way — the 路線 location read landing after a move to
-       市区町村 — spends nothing, so the shot is still there
-       when the reader comes back and this effect frames the
-       tab then (v89 review round 2, finding 1). */
-    const shotTab = variant;
-    const spendShot = () => autoFitShotsRef.current.consume(shotTab);
-    /* This run's token and its apply-time validity (v89
-       review round 3, findings 1–2): the framing functions
-       consult mayApply inside their live-map callbacks, at
-       the moment the fit would be issued, and the fallback
-       below consults it before firing at all. The run may
-       apply only while its own tab is still showing, it is
-       still that tab's latest run, and the tab's own focus
-       is unpicked — a pick made while the location read was
-       out, a newer run from a tab round trip, or a move to
-       the other record tab each retire the run, and a run
-       retired without applying spends nothing, so the shot
-       survives for the next visit as before. */
-    const runToken = autoFitRunsRef.current.begin(shotTab);
-    const mayApply = () =>
-      autoFitMayApply({
-        tabShowing: variantRef.current === shotTab,
-        runCurrent: autoFitRunsRef.current.isCurrent(shotTab, runToken),
-        focusPicked:
-          shotTab === "lines"
-            ? focusedLineIdRef.current !== null ||
-              focusedUnriddenLineKeyRef.current !== null
-            : focusedIdRef.current !== null,
-      });
-    /* The same run token gates the read's publication into
-       the shared location (v89 review round 4), composed
-       with the single shared publisher (rounds 5–6): the
-       framing functions consult publish the moment their
-       location read lands, before the shared writes, so a
-       run this round trip superseded discards its stale
-       coordinates instead of dragging the スポット tab's
-       marker and framing back to the old position — and so
-       does a run held across a tab switch whose capture is
-       older than the position already adopted (its own
-       tab's token still names it current, so currency alone
-       would admit it). Currency plus freshness are the only
-       conditions: a still-current run's read is the freshest
-       position even when its camera fit may not apply. */
-    const publish = (loc: {
-      lat: number;
-      lng: number;
-      label: string;
-      capturedAtMs: number;
-    }): boolean => {
-      if (
-        !autoFitMayPublishLocation({
-          runCurrent: autoFitRunsRef.current.isCurrent(shotTab, runToken),
-        })
-      )
-        return false;
-      return publishSharedLocation(loc);
-    };
-    void frameRecordDefaultRef.current(
-      spendShot,
-      mayApply,
-      publish,
-    ).then((located) => {
-      /* No Pixel position: the record tabs' initial camera is the
-         visited municipalities' bounds, not the スポット tab's
-         view left behind (review round 1, finding 4). The
-         fallback is this run's second half, so it stands or
-         falls with the run: when the reader has moved to the
-         other record tab — whose own fit may already have
-         landed — or this tab's focus was picked meanwhile,
-         mayApply refuses and the visited-bounds fit never
-         fires on the wrong tab (review round 3, finding 2).
-         frameVisitedBounds re-checks mayApply inside its own
-         live-map callback as well. */
-      if (located) return;
-      if (!mayApply()) return;
-      frameVisitedBoundsRef.current(spendShot, mayApply);
-    });
-  }, [mapReady, visitedQuery.isPending, riddenQuery.isPending, mapFailed, variant]);
   /* Follow the Pixel while the reader stays on this tab: the
      location job stores a fresh position about once a minute, so
      re-read it on the same cadence and move ONLY the blue marker
@@ -4565,9 +4257,9 @@ function VisitedMapSection({
             ]
           : [],
       });
-      if (best && !cameraReq) {
+      if (best && !cameraReq && !spotSelection) {
         stopCamera(map);
-        map.fitBounds(
+        fitMapCamera(map,
           [
             [
               Math.min(current.lng, best.point.lng),
@@ -4587,7 +4279,7 @@ function VisitedMapSection({
     // filteredSpotsKey / spotLoc / mapReady / variant are the
     // triggers; refs carry the current values into the effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filteredSpotsKey, spotLoc, mapReady, variant]);
+  }, [filteredSpotsKey, spotLoc, mapReady]);
 
   /* Camera requests the spots framing effect could not take
      (unification, subtask 1460 — moved from SpotListMap): a
@@ -4809,7 +4501,6 @@ function VisitedMapSection({
      next record-tab entry rebuilds, and hands the new mount its
      one-shot auto-fit back. */
   const lastMountKeysRef = useRef<MapMountKeys | null>(null);
-  const mapDataStaleRef = useRef(false);
 
   /* Mount the interactive map once the priority boundary set has
      settled (boundarySettled — until then the static preview
@@ -5614,10 +5305,6 @@ function VisitedMapSection({
     );
     if (decision === "none") return;
     lastMountKeysRef.current = nextKeys;
-    if (decision === "skip") {
-      mapDataStaleRef.current = true;
-      return;
-    }
     setMapAttempt((n) => n + 1);
     // placesKey captures the municipality set plus each one's
     // shape availability; riddenLinesKey captures the path ranges
@@ -5675,12 +5362,14 @@ function VisitedMapSection({
         /* a half-torn-down map may refuse; the mount sizes it */
       }
       try {
-        applyVariantPaint(map, variant);
+        applyVariantPaint(map, variant, window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 200);
       } catch {
         /* a half-torn-down map may refuse; the next mount
            applies the then-current variant itself */
       }
-      if (variant !== "spots") {
+      if (variant === "spots") {
+        map.getSource("list-spot-points")?.setData(pointsFeatureCollection(filteredSpotsRef.current));
+      } else {
         /* The nearest-spot ring belongs to the スポット tab
            alone; leaving it would strand a green ring over the
            record map with no spot framing to explain it. */
@@ -5705,56 +5394,6 @@ function VisitedMapSection({
          unconsumed, so the auto-fit effect still frames when
          the map becomes ready — nothing is lost, only deferred. */
     }, { when: () => variantRef.current === variant });
-    if (variant === "spots") {
-      /* The next record entry gets its one-shot auto-fit back
-         (review round 1, finding 4: the flag used to stick after
-         the first entry, so re-entering a record tab never
-         re-framed). */
-      autoFitShotsRef.current.reset();
-      /* A record focus would linger highlighted over the ghost
-         fills with no ledger row to explain it — the fresh
-         mount used to drop it with the map. */
-      clearFocusRef.current();
-      setTappedMunicipality(null);
-      /* Without a Pixel position the spots framing effect leaves
-         the camera alone — restore the スポット tab's
-         whole-country view instead of keeping the record tab's
-         (review round 1, finding 4). With a position the
-         framing effect owns the camera and this stays out of its
-         way. */
-      if (!spotLocRef.current) {
-        /* The reset belongs to the スポット tab alone: entering
-           the スポット tab during a style load and switching
-           straight to 路線 must not let the late reset drag the
-           路線 map back to the whole-country view (review round
-           2, finding 4). The guard drops the waiter then; the
-           路線 tab keeps its camera, and the next スポット
-           entry re-issues the reset. */
-        withLiveMapRef.current(
-          (map) => {
-            try {
-              resetSpotsCamera(map);
-            } catch {
-              /* framing is a cue; a failure leaves the current view */
-            }
-          },
-          { when: () => variantRef.current === "spots" },
-        );
-      }
-    }
-    /* Record data that arrived while the スポット tab was showing
-       left the map stale (review round 1, finding 5): rebuild it
-       now that a record tab is showing, and hand the new mount
-       its one-shot auto-fit back so it frames the current
-       municipality instead of opening on the runtime's default
-       place-fit. The auto-fit effect re-runs for the new mount
-       (mapReady falls and rises), so the fresh mount frames
-       through the single entry point. */
-    if (ledgerTab && mapDataStaleRef.current) {
-      mapDataStaleRef.current = false;
-      autoFitShotsRef.current.reset();
-      setMapAttempt((n) => n + 1);
-    }
   }, [variant]);
 
   /* Entering the 路線 tab opens its list: the list is that tab's
@@ -6058,17 +5697,17 @@ function VisitedMapSection({
         );
         if (plan.kind === "fit-bounds") {
           stopCamera(map);
-          map.fitBounds(plan.bounds, {
+          fitMapCamera(map, plan.bounds, {
             padding: mapFitPadding(),
             maxZoom: 15,
-            duration: reduceMotion ? 0 : 1200,
+            duration: reduceMotion ? 0 : 600,
           });
         } else if (plan.kind === "fly-to-point") {
           stopCamera(map);
-          map.flyTo({
+          moveMapCamera(map, {
             center: [plan.center.lng, plan.center.lat],
             zoom: plan.zoom,
-            duration: reduceMotion ? 0 : 1200,
+            duration: reduceMotion ? 0 : 600,
           });
         }
       } catch {
@@ -6164,10 +5803,10 @@ function VisitedMapSection({
             const plan = focusCameraPlan(geometryBounds(hit.geometry), null);
             if (plan.kind === "fit-bounds") {
               stopCamera(map);
-              map.fitBounds(plan.bounds, {
+              fitMapCamera(map, plan.bounds, {
                 padding: mapFitPadding(),
                 maxZoom: 15,
-                duration: reduceMotion ? 0 : 1200,
+                duration: reduceMotion ? 0 : 600,
               });
             }
           }
@@ -6458,8 +6097,8 @@ function VisitedMapSection({
     map.setPaintProperty("list-spot-points-circle", "circle-stroke-color", "#fff");
     map.setPaintProperty("list-spot-points-circle", "circle-stroke-width", ["case", ["get", "visited"], 0, 2.5]);
     map.setPaintProperty("list-spot-points-circle", "circle-radius", ["case", selected, 10, ["case", ["get", "visited"], 6, 8]]);
-    if (spotSelection?.center && spotSelection.lng != null && spotSelection.lat != null) {
-      map.flyTo({ center: [spotSelection.lng, spotSelection.lat], zoom: 12, duration: 600 });
+    if (spotSelection && spotSelection.lng != null && spotSelection.lat != null) {
+      if (spotSelection.center) moveMapCamera(map, { center: [spotSelection.lng, spotSelection.lat] });
     }
   }, [spotSelection, variant, mapReady, theme]);
   const onSpotTapRef = useRef(onSpotTap);
@@ -6779,17 +6418,17 @@ function VisitedMapSection({
           ensureFocusListeners(map);
           setFocusGeometry(map, geometry, m);
           if (bounds) {
-            map.fitBounds(bounds, {
+            fitMapCamera(map, bounds, {
               padding: mapFitPadding(),
               maxZoom: 15,
-              duration: reduceMotion ? 0 : 1200,
+              duration: reduceMotion ? 0 : 600,
             });
           } else if (representativePoint(m)) {
             const point = representativePoint(m) as { lat: number; lng: number };
-            map.flyTo({
+            moveMapCamera(map, {
               center: [point.lng, point.lat],
               zoom: 12,
-              duration: reduceMotion ? 0 : 1200,
+              duration: reduceMotion ? 0 : 600,
             });
           }
         } catch {
@@ -6904,10 +6543,10 @@ function VisitedMapSection({
             );
           }
           if (bounds) {
-            map.fitBounds(bounds, {
+            fitMapCamera(map, bounds, {
               padding: mapFitPadding(),
               maxZoom: 15,
-              duration: reduceMotion ? 0 : 1200,
+              duration: reduceMotion ? 0 : 600,
             });
           }
         } catch {
@@ -7005,10 +6644,10 @@ function VisitedMapSection({
             variantRef.current,
           );
           if (bounds) {
-            map.fitBounds(bounds, {
+            fitMapCamera(map, bounds, {
               padding: mapFitPadding(),
               maxZoom: 15,
-              duration: reduceMotion ? 0 : 1200,
+              duration: reduceMotion ? 0 : 600,
             });
           }
         } catch {
@@ -7201,10 +6840,10 @@ function VisitedMapSection({
           );
           if (plan.kind === "fit-bounds") {
             stopCamera(map);
-            map.fitBounds(plan.bounds, {
+            fitMapCamera(map, plan.bounds, {
               padding: mapFitPadding(),
               maxZoom: 15,
-              duration: reduceMotion ? 0 : 1200,
+              duration: reduceMotion ? 0 : 600,
             });
           }
         } else {
@@ -7304,7 +6943,6 @@ function VisitedMapSection({
      automatic-retry budget is restored, and the default framing may
      run again for the new map. */
   const retryVisitedMap = () => {
-    autoFitShotsRef.current.reset();
     mapRetryCountRef.current = 0;
     setMapFailureReason(null);
     setMapFailed(false);
@@ -7381,9 +7019,11 @@ function VisitedMapSection({
         const east = Math.max(...corners.map((corner) => corner.lng));
         const south = Math.min(...corners.map((corner) => corner.lat));
         const north = Math.max(...corners.map((corner) => corner.lat));
+        const project = (map.getBearing?.() || map.getPitch?.()) && map.project ? map.project.bind(map) : undefined;
         setNearbyUnridden(unriddenLineGroups.reduce((count, group) => count + group.lines.filter(({ key }) => {
           const track = (RIDDEN_LINE_GEOMETRIES as unknown as LineGeometryMap)[key];
-          return track && trackIntersectsViewport(track.geometry, west, south, east, north);
+          return track && trackIntersectsViewport(track.geometry, west, south, east, north) &&
+            (!project || trackIntersectsViewport(track.geometry, 0, 0, canvas.clientWidth, visibleHeight, project));
         }).length, 0));
       });
     };
@@ -7504,6 +7144,9 @@ function VisitedMapSection({
             : "市区町村の記録"
       }
       className="map-stage" data-level={sheetLevel} ref={stageRef}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && sheetLevel === 0) onSheetLevel(1);
+      }}
     >
       {document.getElementById("menu-town-stat") && createPortal(<><b>{totalVisited.toLocaleString()}</b>市区町村</>, document.getElementById("menu-town-stat")!)}
       {document.getElementById("menu-line-stat") && createPortal(<><b>{networkRiddenKmText}</b>路線km</>, document.getElementById("menu-line-stat")!)}
@@ -7706,7 +7349,7 @@ function VisitedMapSection({
             {mapControls}
             {variant === "spots" && spotCallout}
             {variant === "municipalities" && (focusedTown || tappedMunicipality?.kind === "unvisited") &&
-              <div className="map-stage-callout">
+              <div className="map-stage-callout" aria-current="true">
                 <b>{focusedTown?.name ?? (tappedMunicipality?.kind === "unvisited" && tappedMunicipality.name)}</b>
                 <small>{focusedTown ? "記録済み" : "まだ訪問していません"}</small>
                 {!focusedTown && tappedMunicipality?.kind === "unvisited" && <button className="map-stage-action" type="button" onClick={() => {
@@ -7718,7 +7361,7 @@ function VisitedMapSection({
                 <button className="map-stage-close" type="button" aria-label="閉じる" onClick={clearFocus}>×</button>
               </div>}
             {variant === "lines" && (focusedLine || focusedUnridden) &&
-              <div className="map-stage-callout">
+              <div className="map-stage-callout" aria-current="true">
                 <b>{focusedLine?.name ?? focusedUnridden?.name}</b>
                 <small>{(focusedLine ? usableRiddenService(focusedLine)?.operator : null) ?? focusedUnridden?.operator}</small>
                 {focusedLine && isRiddenServiceLinkReviewable(focusedLine) &&
@@ -7820,17 +7463,27 @@ function VisitedMapSection({
           const grip = (event.target as HTMLElement).closest(".map-stage-grip");
           if (!grip && (event.pointerType !== "touch" || contentRef.current?.scrollTop)) return;
           dragRef.current = { id: event.pointerId, start: event.clientY, x: event.clientX, last: event.clientY, time: performance.now(), speed: 0, active: Boolean(grip) };
-          if (grip) event.currentTarget.setPointerCapture(event.pointerId);
+          if (grip) (grip as HTMLElement).setPointerCapture(event.pointerId);
         }}
         onPointerMove={moveSheet} onPointerUp={endSheetDrag} onPointerCancel={endSheetDrag}>
         <button type="button" className="map-stage-grip" aria-label="シートの高さ"
+          aria-description={sheetLevelNames[sheetLevel]}
+          aria-controls="map-stage-content"
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+            event.preventDefault();
+            onSheetLevel(Math.max(0, Math.min(2, sheetLevel + (event.key === "ArrowUp" ? 1 : -1))));
+          }}
           onClick={() => onSheetLevel(sheetLevel === 2 ? 0 : sheetLevel + 1)}>
           <span />
         </button>
         <div className="map-stage-peek">
           {variant === "spots" ? "スポット" : variant === "municipalities" ? "市区町村" : variant === "lines" ? "路線" : "日記"}
         </div>
-        <div className="map-stage-content" ref={contentRef}>
+        <div className="map-stage-content" id="map-stage-content" role="tabpanel"
+          aria-labelledby={`map-mode-${variant === "municipalities" ? "map" : variant}`}
+          inert={sheetLevel === 0} ref={contentRef}>
+          <div className="map-stage-mode-content" key={variant}>
           {ledgerTab && visitedQuery.isPending && <p className="mt-3 text-sm text-[var(--dim)]">読み込み中…</p>}
       {ledgerTab && visitedQuery.isError && (
         <p className="mt-3 text-sm text-[var(--signal)]">
@@ -8010,6 +7663,7 @@ function VisitedMapSection({
                       return (
                         <li
                           key={m.id}
+                        aria-current={focusedId === m.id || undefined}
                           ref={
                             idx !== undefined
                               ? (el) => {
@@ -8405,6 +8059,7 @@ function VisitedMapSection({
         />
       </div>
       )}
+          </div>
         </div>
       </div>
     </section>
@@ -8882,6 +8537,7 @@ function RiddenLinesBlock({
             return (
             <li
               key={line.id}
+              aria-current={focusedLineId === line.id || undefined}
               ref={(el) => {
                 registerLineRow(line.id, el);
               }}
@@ -9587,6 +9243,7 @@ function RiddenLinesBlock({
                     return (
                     <li
                       key={entry.key}
+                      aria-current={focused || undefined}
                       className={`px-3 py-2.5 ${focused ? "map-focused-line" : ""}`}
                       style={
                         focused
@@ -9990,12 +9647,22 @@ export function App() {
      every loaded dataset mount once, and a switch only flips
      which family is the hero and which is the ghost underlay —
      see RecordMapVariant in map-variant.ts. */
-  const [tab, setTab] = useState<"spots" | "map" | "lines" | "diary">("spots");
+  const [tab, setTab] = useState<MapMode>("spots");
   const diary = useDiary(tab === "diary");
   const [diaryFirst, setDiaryFirst] = useState<DiaryFirst | null>(null);
   const openDiaryDate = (day: string) => {
     diary.pick(day);
     setTab("diary");
+  };
+  const handleModeKey = (event: ReactKeyboardEvent<HTMLElement>) => {
+    const index = mapModes.indexOf(tab);
+    const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+    if (!step && event.key !== "Home" && event.key !== "End") return;
+    event.preventDefault();
+    const next = event.key === "Home" ? mapModes[0] : event.key === "End" ? mapModes[3] :
+      mapModes[(index + step + mapModes.length) % mapModes.length]!;
+    setTab(next);
+    document.getElementById(`map-mode-${next}`)?.focus();
   };
   const [sheetLevel, setSheetLevel] = useState(1);
   const mapFullscreen = sheetLevel === 0;
@@ -11123,8 +10790,8 @@ export function App() {
                 }`}
               >
                 <span
-                  className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
-                    memoTeaseEnabled ? "left-[1.375rem]" : "left-0.5"
+                  className={`absolute left-0.5 top-0.5 h-6 w-6 rounded-full bg-white shadow transition-transform ${
+                    memoTeaseEnabled ? "translate-x-5" : "translate-x-0"
                   }`}
                 />
               </button>
@@ -11206,7 +10873,7 @@ export function App() {
             onSpotTap={(point) => chooseSpot(point, false)}
             spotSelection={pickedSpot}
             onClearSpot={() => setPickedSpot(null)}
-            spotCallout={pickedSpot && <div className="map-stage-callout">
+            spotCallout={pickedSpot && <div className="map-stage-callout" aria-current="true">
               <b>{pickedSpot.name}</b><small>{pickedSpot.note?.split("\n")[0] || "メモなし"}</small>
               <button className="map-stage-action" type="button" onClick={() => openDetailFromMap(pickedSpot)}>スポット詳細</button>
               <button className="map-stage-close" type="button" aria-label="閉じる" onClick={() => setPickedSpot(null)}>×</button>
@@ -11220,7 +10887,7 @@ export function App() {
             </button>}
             mapControls={(
       <nav
-        aria-label="画面の切り替え"
+        aria-label="画面の切り替え" role="tablist" onKeyDown={handleModeKey}
         className="map-stage-modes"
       >
           {(
@@ -11272,7 +10939,11 @@ export function App() {
                 key={t.key}
                 type="button"
                 onClick={() => setTab(t.key)}
-                aria-current={active ? "page" : undefined}
+                id={`map-mode-${t.key}`}
+                role="tab"
+                aria-selected={active}
+                aria-controls="map-stage-content"
+                tabIndex={active ? 0 : -1}
                 className={active ? "on" : undefined}
               >
                 {t.icon}
@@ -11590,6 +11261,7 @@ export function App() {
                         type="button"
                         data-spot-row={spot.id}
                         aria-pressed={isSelected}
+                        aria-current={isSelected || undefined}
                         aria-label={`${spot.name}の詳細を開く`}
                         ref={(el) => {
                           if (el) rowRefs.current.set(spot.id, el);

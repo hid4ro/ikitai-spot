@@ -420,3 +420,30 @@
   .map-stage[data-level="2"] .map-stage-legend { bottom: 56px; left: auto; right: 156px; z-index: 4; }
   .map-stage[data-level="2"]:has(.map-stage-legend) :is(.map-stage-here, .map-stage-callout) { right: 204px; }
 }
+
+.map-stage :is(button, a, input, select, textarea, summary):focus-visible,
+.map-stage-menu :is(button, a, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--accent);
+}
+.map-stage-grip:focus-visible { outline-offset: -4px; }
+.map-stage-here button, .map-stage-menu header button { min-height: 40px; }
+.map-stage [aria-current="true"].map-stage-card,
+.map-stage [aria-current="true"].map-focused-line {
+  border-color: var(--signal);
+  box-shadow: 0 0 0 2px var(--signal-bg);
+}
+.map-stage-mode-content { animation: map-stage-mode-in 180ms both; }
+.map-stage-callout { animation: map-stage-callout-in 180ms both; }
+@keyframes map-stage-mode-in { from { opacity: 0; transform: translateX(12px); } }
+@keyframes map-stage-callout-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes map-stage-callout-desktop { from { opacity: 0; transform: translate(-50%, 8px); } }
+@media (min-width: 900px) {
+  .map-stage-callout { animation-name: map-stage-callout-desktop; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .map-stage-mode-content, .map-stage-callout, .map-stage-menu[open] { animation: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .map-stage :is(.map-stage-sheet, .map-stage-controls) { transition-duration: 320ms !important; }
+  .map-stage[style*="--sheet-drag-offset"] :is(.map-stage-sheet, .map-stage-controls) { transition-duration: 0ms !important; }
+}

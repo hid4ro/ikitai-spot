@@ -121,9 +121,13 @@ export function fitDiary(map: MapLibreLike, items: readonly DiaryItem[], focus: 
     north = Math.max(north, lat);
   }
   map.stop?.();
-  map.fitBounds([[west, south], [east, north]], {
+  const bounds: [[number, number], [number, number]] = [[west, south], [east, north]];
+  const framing = {
     padding: { left: 48, right: 48, top: 48, bottom: bottomPadding },
-    duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 600,
     maxZoom: 15,
-  });
+  };
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const camera = reduced ? map.cameraForBounds?.(bounds, framing) : undefined;
+  if (camera && map.jumpTo) map.jumpTo(camera);
+  else map.fitBounds(bounds, { ...framing, duration: reduced ? 0 : 600 });
 }

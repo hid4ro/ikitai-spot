@@ -73,6 +73,11 @@ export type MapLibreLike = {
   ) => void;
   getCenter: () => { lng: number; lat: number };
   unproject?: (point: [number, number]) => { lng: number; lat: number };
+  project?: (coordinates: [number, number]) => { x: number; y: number };
+  getBearing?: () => number;
+  getPitch?: () => number;
+  jumpTo?: (options: Record<string, unknown>) => void;
+  cameraForBounds?: (bounds: [[number, number], [number, number]], options: Record<string, unknown>) => Record<string, unknown> | undefined;
   off?: (event: string, callback: () => void) => void;
   /* The map canvas element; the distribution map flips its cursor to
      a pointer while the reader hovers a dot. */
