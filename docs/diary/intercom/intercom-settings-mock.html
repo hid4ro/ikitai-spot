@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>インカムの記録の設定</title>
+<style>
+/* 値は今の MainActivity.kt の色に合わせた見本。spec の 8 章と同じ。 */
+:root{--bg:#F2F3F8;--card:#FFFFFF;--stroke:#E1E4F0;--rule:#E9EBF2;--ink:#1F2430;--dim:#5A6070;--section:#5B4BC4;--chev:#B9BDD0;--ok:#1E7A46;--ok-bg:#E6F4EC;--warn:#B42318;--warn-bg:#FDECEA;--wait:#8A5A00;--wait-bg:#FFF4DB;--accent:#5B4BC4;--scrim:rgb(31 36 48 / 45%)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Roboto","Noto Sans JP",system-ui,sans-serif;background:#cfd2dc;padding:28px;color:var(--ink)}
+.row-wrap{display:flex;gap:26px;flex-wrap:wrap;align-items:flex-start}
+figure{width:360px;display:flex;flex-direction:column;gap:10px}
+figcaption{font-size:13px;line-height:1.6}
+figcaption b{display:block;font-size:15px}
+.phone{width:360px;height:760px;background:var(--bg);border-radius:26px;overflow:hidden;position:relative;outline:6px solid #1F2430;padding:20px 16px}
+.card{background:var(--card);border:1px solid var(--stroke);border-radius:18px;padding:14px 16px 16px;margin-bottom:14px}
+.card h3{font-size:14px;color:var(--section);font-weight:700;margin-bottom:6px}
+.row{display:flex;align-items:center;gap:8px;min-height:56px;padding:10px 2px}
+.row .tx{flex:1;min-width:0}
+.row .t{font-size:15px;font-weight:500;line-height:1.35}
+.row .s{font-size:12px;color:var(--dim);margin-top:2px;line-height:1.45}
+.row .v{font-size:13px;color:var(--accent);font-weight:500;white-space:nowrap}
+.row .c{color:var(--chev);font-size:18px}
+.rule{height:1px;background:var(--rule)}
+.sw{width:40px;height:24px;border-radius:12px;background:var(--accent);position:relative;flex:none}
+.sw:after{content:"";position:absolute;right:3px;top:3px;width:18px;height:18px;border-radius:9px;background:#fff}
+.sw.off{background:#C9CCD8}.sw.off:after{right:auto;left:3px}
+.state{border-radius:14px;padding:12px 14px;margin:6px 0 4px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;align-items:center}
+.state.ok{background:var(--ok-bg)}.state.off{background:#EEF0F5}.state.warn{background:var(--warn-bg)}.state.wait{background:var(--wait-bg)}
+.state i{width:10px;height:10px;border-radius:5px;grid-row:1/3}
+.state.ok i{background:var(--ok)}.state.off i{background:#9AA0B2}.state.warn i{background:var(--warn)}.state.wait i{background:var(--wait)}
+.state b{font-size:15px}
+.state.ok b{color:var(--ok)}.state.warn b{color:var(--warn)}.state.wait b{color:var(--wait)}
+.state span{font-size:12px;color:var(--dim);grid-column:2}
+.note{font-size:12px;color:var(--dim);line-height:1.55;padding:4px 2px 0}
+.top{font-size:22px;font-weight:700;margin:0 4px 2px}
+.lead{font-size:13px;color:var(--dim);margin:0 4px 4px}
+.scrim{position:absolute;inset:0;background:var(--scrim)}
+.dlg{position:absolute;left:20px;right:20px;top:120px;background:#fff;border-radius:24px;padding:22px 20px 14px}
+.dlg h4{font-size:19px;font-weight:500;margin-bottom:6px}
+.dlg p{font-size:13px;color:var(--dim);line-height:1.55;margin-bottom:10px}
+.opt{display:flex;align-items:center;gap:12px;padding:10px 2px;font-size:15px}
+.opt small{display:block;font-size:12px;color:var(--dim)}
+.radio{width:20px;height:20px;border-radius:10px;border:2px solid #9AA0B2;flex:none}
+.radio.on{border-color:var(--accent);box-shadow:inset 0 0 0 4px #fff;background:var(--accent)}
+.btns{display:flex;justify-content:flex-end;gap:6px;margin-top:10px}
+.btn{font-size:14px;font-weight:500;color:var(--accent);padding:10px 12px;border-radius:20px}
+.btn.fill{background:var(--accent);color:#fff;padding:10px 18px}
+.field{border:1px solid #9AA0B2;border-radius:6px;padding:12px;font-size:14px;margin-bottom:12px;position:relative;color:var(--dim)}
+.field label{position:absolute;top:-9px;left:10px;background:#fff;padding:0 4px;font-size:12px;color:var(--accent)}
+.field.filled{color:var(--ink)}
+.ev{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:6px;font-size:13px;padding:7px 0;border-top:1px solid var(--rule)}
+.ev:first-of-type{border-top:0}
+.ev em{font-style:normal;color:var(--dim);font-variant-numeric:tabular-nums}
+.ev .sent{color:var(--ok);font-size:12px}.ev .pend{color:var(--wait);font-size:12px}
+.notif{background:#fff;border-radius:20px;padding:12px 14px;margin-bottom:10px;font-size:13px;box-shadow:0 1px 3px rgb(0 0 0 / 12%)}
+.notif .app{font-size:11px;color:var(--dim);margin-bottom:4px}
+.notif b{display:block;font-size:14px;margin-bottom:2px}
+.notif .warnline{color:var(--warn);margin-top:4px}
+.bubble{position:absolute;left:28px;right:90px;bottom:180px;background:#fff;border:2px solid #F3B6C8;border-radius:18px;padding:10px 14px;font-size:14px;line-height:1.5}
+.mascot{position:absolute;right:28px;bottom:120px;width:80px;height:100px;border-radius:40px 40px 30px 30px;background:#F7D7E2;display:grid;place-items:center;font-size:11px;color:#8a4a62}
+</style>
+</head>
+<body>
+<div class="row-wrap">
+
+<figure><div class="phone">
+  <p class="top">みゅーちゃん常駐 設定</p>
+  <p class="lead">…（今の項目は上にそのまま）</p>
+  <div class="card">
+    <h3>インカムの記録（バイク日記）</h3>
+    <div class="row"><div class="tx"><div class="t">インカムの接続を記録する</div><div class="s">つながった時刻とはずれた時刻だけを残します。位置や会話は記録しません</div></div><span class="sw"></span></div>
+    <div class="state ok"><i></i><b>つながっています</b><span>DT-01　10:04から　未送信 0件</span></div>
+    <div class="rule"></div>
+    <div class="row"><div class="tx"><div class="t">記録する機器</div><div class="s">ペアリング済みの機器から選びます</div></div><span class="v">DT-01</span><span class="c">›</span></div>
+    <div class="rule"></div>
+    <div class="row"><div class="tx"><div class="t">送り先</div><div class="s">日記の中継へ送るための設定です</div></div><span class="v">設定済み</span><span class="c">›</span></div>
+    <div class="rule"></div>
+    <div class="row"><div class="tx"><div class="t">記録を見る</div><div class="s">最近の20件と、送れたかどうか</div></div><span class="c">›</span></div>
+    <div class="rule"></div>
+    <div class="row"><div class="tx"><div class="t">つながったときのひとこと</div><div class="s">インカムがつながると、みゅーちゃんが吹き出しで見送ります</div></div><span class="sw off"></span></div>
+    <p class="note">送れていない記録は端末に残り、通信が戻ると自動で送ります。</p>
+  </div>
+</div>
+<figcaption><b>1　設定画面に足すカード</b>「使い方」の上に置く。いまの状態を色つきの帯で先頭に出す。行の作りは今の actionRow／addSwitchRow のまま。</figcaption></figure>
+
+<figure><div class="phone">
+  <div class="card"><h3>インカムの記録（バイク日記）</h3>
+    <div class="state off"><i></i><b>はずれています</b><span>最後につながったのは 12/6 15:21</span></div>
+    <div class="state wait"><i></i><b>送れていない記録があります</b><span>未送信 6件　次は 2分後に送ります</span></div>
+    <div class="state warn"><i></i><b>記録が止まっています</b><span>「付近のデバイス」の許可が外れています。触ると許可の画面を開きます</span></div>
+    <div class="state off"><i></i><b>送り先が未設定です</b><span>記録は端末に貯めています（12件）</span></div>
+    <div class="state off"><i></i><b>機器を選んでください</b><span>ペアリング済みの機器から選ぶまで記録しません</span></div>
+  </div>
+  <p class="note" style="padding:0 6px">状態の帯は上の5種類のどれか1つ。優先度は「止まっている」＞「機器を選んで」＞「送り先が未設定」＞「送れていない」＞「つながっている／はずれている」。</p>
+</div>
+<figcaption><b>2　状態の帯</b>1つの帯に1つだけ出す。直す操作がある状態（許可、機器、送り先）は帯を触るとその画面へ進む。</figcaption></figure>
+
+<figure><div class="phone">
+  <div class="scrim"></div>
+  <div class="dlg">
+    <h4>記録する機器</h4>
+    <p>バイクのインカムを選んでください。ほかの機器の接続は記録しません。</p>
+    <div class="opt"><span class="radio on"></span><div>DT-01<small>…:4F:A2　インカムらしい名前</small></div></div>
+    <div class="opt"><span class="radio"></span><div>Pixel Buds<small>…:19:7C</small></div></div>
+    <div class="opt"><span class="radio"></span><div>車のオーディオ<small>…:03:E8</small></div></div>
+    <div class="btns"><span class="btn">キャンセル</span><span class="btn fill">選ぶ</span></div>
+  </div>
+</div>
+<figcaption><b>3　機器の選択</b>ペアリング済みの一覧。名前に DT-01／DT01 があれば先頭で選んだ状態。アドレスは末尾の5文字だけ見せる（同じ名前の機器を見分けるため）。</figcaption></figure>
+
+<figure><div class="phone">
+  <div class="scrim"></div>
+  <div class="dlg">
+    <h4>送り先</h4>
+    <p>日記の中継の宛先と鍵を、1回だけ貼り付けます。鍵はこの端末の中だけに保存し、画面には出しません。</p>
+    <div class="field filled"><label>宛先</label>https://（中継のアドレス）</div>
+    <div class="field filled"><label>鍵</label>••••••••••••••••　　貼り付け</div>
+    <div class="state ok" style="margin:0 0 4px"><i></i><b>送れました</b><span>テストの記録を1件送りました（12:41）</span></div>
+    <div class="btns"><span class="btn">消す</span><span class="btn">送ってみる</span><span class="btn fill">保存</span></div>
+  </div>
+</div>
+<figcaption><b>4　送り先</b>宛先と鍵の2つだけ。「送ってみる」は `type: "app"` の試験の1件を送って結果を帯で出す（日記には使わない）。鍵は保存後に二度と表示しない。</figcaption></figure>
+
+<figure><div class="phone">
+  <div class="scrim"></div>
+  <div class="dlg" style="top:80px">
+    <h4>記録を見る</h4>
+    <div class="ev"><em>15:21</em><span>はずれた</span><span class="pend">未送信</span></div>
+    <div class="ev"><em>14:22</em><span>つながった</span><span class="sent">送信済み</span></div>
+    <div class="ev"><em>13:08</em><span>はずれた</span><span class="sent">送信済み</span></div>
+    <div class="ev"><em>12:45</em><span>状態の確認：つながっている</span><span class="sent">送信済み</span></div>
+    <div class="ev"><em>10:04</em><span>つながった</span><span class="sent">送信済み</span></div>
+    <div class="ev"><em>9:58</em><span>常駐を開始</span><span class="sent">送信済み</span></div>
+    <p style="margin-top:10px">12月6日（日）の記録。同じ出来事が2経路から届いたものは1行にまとめて表示します。</p>
+    <div class="btns"><span class="btn">端末の記録を消す</span><span class="btn fill">閉じる</span></div>
+  </div>
+</div>
+<figcaption><b>5　記録を見る</b>新しい順に20件。種類は日本語にする。「端末の記録を消す」は確認を出してから、送れた分だけを消す（送れていない分は残す）。</figcaption></figure>
+
+<figure><div class="phone" style="background:#DCE3EE">
+  <div class="notif"><div class="app">みゅーちゃん常駐</div><b>みゅーちゃんは常駐中</b>インカム：つながっています（10:04から）</div>
+  <div class="notif"><div class="app">みゅーちゃん常駐</div><b>みゅーちゃんは常駐中</b><div class="warnline">インカムの記録が止まっています。触って許可を確認</div></div>
+  <div class="bubble">いってらっしゃい、ひろむ。ちゃんと帰ってきてね♡</div>
+  <div class="mascot">マスコット</div>
+</div>
+<figcaption><b>6　常駐の通知とひとこと</b>今の常駐通知の2行目に、インカムの状態を足す（記録が ON のときだけ）。止まっているときは赤で1行。「ひとこと」を ON にした場合だけ、つながった瞬間に吹き出しを1回出す（1時間に1回まで）。</figcaption></figure>
+
+</div>
+</body>
+</html>
