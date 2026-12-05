@@ -6,6 +6,7 @@ import {
 } from "../../shared/diary";
 import { api } from "./api";
 import { diaryItems, diaryModeLabels, diaryTime, diaryToday, durationLabel, modeColor, shortDate, timelineRows, touringSummary } from "./diary-view";
+import { diaryTransitLineColor } from "./diary-transit";
 import "./diary.css";
 
 export type DiaryFocus = "bike" | number | null;
@@ -208,13 +209,38 @@ export function DiarySection({ model, onOpenFirst }: { model: ReturnType<typeof 
                   </button>
                 )}
                 {item.kind === "move" && (
-                  <button type="button" className="diary-move" aria-pressed={focus === index}
-                    onClick={() => setFocus(focus === index ? null : index)}>
-                    <span className="diary-mode" style={{ "--move-color": modeColor(item.mode) } as CSSProperties}>
-                      <DiaryIcon mode={item.mode} />{diaryModeLabels[item.mode]}{item.modeSource === "estimate" ? "?" : ""}
-                    </span>
-                    <span>{durationLabel(itemMinutes(item))}　約{item.distanceKm.toFixed(1)} km{item.lineName && "　" + item.lineName}</span>
-                  </button>
+                  <div className="diary-move-row">
+                    <button type="button" className="diary-move" aria-pressed={focus === index}
+                      onClick={() => setFocus(focus === index ? null : index)}>
+                      <span className="diary-mode" style={{ "--move-color": modeColor(item.mode) } as CSSProperties}>
+                        <DiaryIcon mode={item.mode} />{diaryModeLabels[item.mode]}{item.modeSource === "estimate" ? "?" : ""}
+                      </span>
+                      <span>{durationLabel(itemMinutes(item))}　約{item.distanceKm.toFixed(1)} km{item.lineName && !item.transit && "　" + item.lineName}</span>
+                    </button>
+                    {item.transit?.legs.length ? (
+                      <div className="diary-transit">
+                        <div className="diary-transit-lines">{item.transit.legs.map((leg, i) => (
+                          <Fragment key={i}>
+                            {i > 0 && <span aria-hidden="true">›</span>}
+                            <span className="diary-transit-line" style={{ "--diary-line-color": diaryTransitLineColor(leg) } as CSSProperties}>{leg.line}</span>
+                            {leg.confidence === "inferred" && <details className="diary-transit-inferred">
+                              <summary>推測</summary>
+                              <span>乗った時刻と場所から推測しました。会話には出てきていません。</span>
+                            </details>}
+                            {leg.confidence === "unknown" && <span>経路不明</span>}
+                          </Fragment>
+                        ))}</div>
+                        <span>{item.transit.legs.map((leg, i, legs) => (
+                          <Fragment key={i}>
+                            {i === 0 && leg.from}
+                            {i > 0 && leg.from !== legs[i - 1]?.to && <> → <strong>{leg.from}</strong></>}
+                            {" → "}{i < legs.length - 1 ? <strong>{leg.to}</strong> : leg.to}
+                          </Fragment>
+                        ))}</span>
+                      </div>
+                    ) : (item.mode === "train" || item.mode === "unknown") &&
+                      <span className="diary-transit diary-transit-unknown">経路不明</span>}
+                  </div>
                 )}
               </li>
             ))}
