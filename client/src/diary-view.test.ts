@@ -42,17 +42,22 @@ test("diary layer switching hides and restores the other overlays", () => {
   expect(visibility("municipalities")).toBe("visible");
 });
 
-for (const day of ["2026-11-27", "2026-12-04"]) {
-  test("the Markdown-only sample preserves timeline order on " + day, async () => {
-    const sample = new URL("../../docs/diary/samples/" + day + ".md", import.meta.url);
-    const markdown = await Bun.file(sample).text();
-    const entry = diaryEntrySchema.parse({ date: day, generatedAt: null, status: "ok", coverage: null, markdown, digest: null, firsts: [], items: [] });
-    const expected = markdown.split(/^## 時系列$/m)[1]?.split(/^## /m)[0]?.split("\n")
-      .filter((line) => /^- /.test(line))
-      .map((line) => line.includes("記録なし") ? "gap" : /移動[:：]/.test(line) ? "move" : "stay");
-    const items = diaryItems(entry);
-    expect(items.map((item) => item.kind)).toEqual(expected ?? []);
-    expect(items.every((item) => item.kind !== "stay" || !item.place.includes("端末の返した住所欄は"))).toBe(true);
-    expect(entry.markdown).toBe(markdown);
-  });
-}
+test("a Markdown-only diary preserves its timeline and hides address annotations", () => {
+  const date = "2026-01-10";
+  const markdown = [
+    "# 自動日記 " + date,
+    "## 時系列",
+    "- 04:00〜05:00 架空市みどり町。端末の返した住所欄は座標と一致するため採用に滞在",
+    "- 05:00〜05:30 移動: 架空市みどり町 → ひかり町（約2.5km、30分）",
+    "- 05:30〜06:00 記録なし（位置が取得できなかった時間帯）",
+    "- 翌01:40〜翌02:00 ひかり町に滞在",
+    "## 台帳の記録",
+  ].join("\n");
+  const entry = diaryEntrySchema.parse({ date, generatedAt: null, status: "ok",
+    coverage: null, markdown, digest: null, firsts: [], items: [] });
+  const items = diaryItems(entry);
+  expect(items.map((item) => item.kind)).toEqual(["stay", "move", "gap", "stay"]);
+  expect(items[0]).toMatchObject({ place: "架空市みどり町" });
+  expect(items[3]?.start).toBe("2026-01-10T16:40:00.000Z");
+  expect(entry.markdown).toBe(markdown);
+});
