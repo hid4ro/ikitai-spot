@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import {
   useCallback,
   useEffect,
@@ -177,39 +178,12 @@ const FIELDS = actionFields<typeof Actions>();
    that the list below stays in reach (the reader found the old
    60dvh / 32rem pane far too big). Horizontally the pane breaks out
    of the page column's side padding and runs edge to edge. */
-const MAP_PANE_HEIGHT = "h-[min(40dvh,20rem)]";
-
-/* The fixed bottom tab bar's real height (content + safe-area
-   inset), measured from the live element: fullscreen framing
-   pads the map's bottom by it (map-framing.ts's
-   fitBoundsPadding), so the number must track the bar itself,
-   never a copied constant. 0 when the bar is not mounted. */
-function bottomTabBarHeightPx(): number {
-  if (typeof document === "undefined") return 0;
-  const bar = document.querySelector<HTMLElement>("[data-bottom-tab-bar]");
-  return bar ? bar.getBoundingClientRect().height : 0;
+function mapSheetHeightPx(): number {
+  if (typeof window === "undefined" || window.matchMedia("(min-width: 900px)").matches) return 0;
+  const sheet = document.querySelector(".map-stage-sheet");
+  return sheet ? Math.max(0, window.innerHeight - sheet.getBoundingClientRect().top) : 0;
 }
 
-/* Fullscreen toggle for the shared map pane (subtask 1484):
-   the map's bottom-left corner, over the canvas. It began in
-   the top-right corner, landed exactly on the runtime's zoom-in
-   button, and moved below the navigation group (subtask 1556) —
-   a spot the reader still found awkward (「位置がダサい」, with
-   a bottom-left suggested instead, 2026-11-26; subtask 1564).
-   The bottom-left is free in both layouts: the runtime's
-   navigation control sits top-right and its attribution
-   bottom-right, and nothing else claims the corner. In
-   fullscreen the wrapper is fixed inset-0 UNDER the bottom tab
-   bar (z-30 against the bar's z-40), so the button lifts by the
-   bar's measured height — the same live measurement
-   fitBoundsPadding and the fallback cover's attribution link
-   use — and stays tappable just above the bar. The fullscreen
-   itself is CSS, not the Fullscreen API — the API would hide
-   the bottom tab bar, and the reader asked for the bar to stay
-   on top of the map so tabs can still be switched while
-   fullscreen. The button lives in the pane's wrapper (the
-   element that goes fixed), so it stays visible in the
-   fallback / failure states too. */
 function MapFullscreenButton({
   fullscreen,
   onToggle,
@@ -224,8 +198,7 @@ function MapFullscreenButton({
       aria-label={fullscreen ? "全画面表示を終了" : "地図を全画面表示"}
       aria-pressed={fullscreen}
       title={fullscreen ? "全画面表示を終了" : "地図を全画面表示"}
-      style={fullscreen ? { bottom: bottomTabBarHeightPx() + 8 } : undefined}
-      className="absolute bottom-2 left-2 z-20 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] shadow-[0_2px_8px_rgb(0_0_0/0.18)]"
+      className="map-stage-fab map-stage-max"
     >
       {fullscreen ? (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -3069,6 +3042,12 @@ function VisitedMapSection({
   onSpotTap,
   fullscreen,
   onToggleFullscreen,
+  sheetLevel,
+  onSheetLevel,
+  mapControls,
+  menuControl,
+  retakeSpotSort,
+  spotSortPending,
   diary,
   diaryFirst,
   onOpenDiaryDate,
@@ -3094,6 +3073,12 @@ function VisitedMapSection({
      fullscreen too. */
   fullscreen: boolean;
   onToggleFullscreen: () => void;
+  sheetLevel: number;
+  onSheetLevel: (level: number) => void;
+  mapControls: ReactNode;
+  menuControl: ReactNode;
+  retakeSpotSort?: () => void;
+  spotSortPending: boolean;
   /* The maps' shared Pixel position (App state) — the SAME position
      the スポット tab's map receives. Updated every time any
      stored-position read (a re-take on either tab, or the initial
@@ -3364,10 +3349,7 @@ function VisitedMapSection({
      pane's render gate both read this, never the municipality
      count alone. */
   const ledgerTab = variant === "municipalities" || variant === "lines";
-  const paneWanted = showLiveMap || !ledgerTab;
-  const [keepMapMounted, setKeepMapMounted] = useState(paneWanted);
-  useEffect(() => { if (paneWanted) setKeepMapMounted(true); }, [paneWanted]);
-  const showMapPane = paneWanted || keepMapMounted;
+  const showMapPane = true;
   const paneVisible = mapPaneBlockRendered(variant, totalVisited, hasRiddenLines);
   /* Mirrors for the map tap listeners and the mount effect, which
      run outside this render's closure: the current variant, the
@@ -3843,10 +3825,8 @@ function VisitedMapSection({
      reader toggled fullscreen mid-flight must frame with the
      CURRENT state, not the state at request time (v89 review
      round 2, finding 4). */
-  const fullscreenRef = useRef(fullscreen);
-  fullscreenRef.current = fullscreen;
   const mapFitPadding = (base = 36) =>
-    fitBoundsPadding(fullscreenRef.current, bottomTabBarHeightPx(), base);
+    fitBoundsPadding(true, mapSheetHeightPx(), base);
   const frameCurrentMunicipality = async (
     manual: boolean,
     onApplied?: () => void,
@@ -4287,26 +4267,6 @@ function VisitedMapSection({
       frameVisitedBoundsRef.current(spendShot, mayApply);
     });
   }, [mapReady, visitedQuery.isPending, riddenQuery.isPending, mapFailed, variant]);
-  /* Fullscreen needs a pane to own (v89 review round 2,
-     finding 2): the shared flag lives in App, but the pane
-     block below renders only when a tab has something to
-     plot (mapPaneBlockRendered) — with zero records a record
-     tab shows the empty state instead, toggle button and
-     all. Carrying fullscreen in from スポット would leave
-     the flag (and App's scroll lock) on with no map and no
-     rendered way out, freezing the record form behind a
-     scroll lock touch cannot release, so the section hands
-     the flag back the moment its pane is not rendered. The
-     その他 tab is App's own effect's business (it exits
-     fullscreen there directly). */
-  useEffect(() => {
-    if (
-      fullscreen &&
-      !mapPaneBlockRendered(variant, totalVisited, hasRiddenLines)
-    ) {
-      onToggleFullscreen();
-    }
-  }, [fullscreen, variant, totalVisited, hasRiddenLines, onToggleFullscreen]);
   /* Follow the Pixel while the reader stays on this tab: the
      location job stores a fresh position about once a minute, so
      re-read it on the same cadence and move ONLY the blue marker
@@ -7326,7 +7286,7 @@ function VisitedMapSection({
   useEffect(() => {
     if (variant !== "diary") return;
     withLiveMapRef.current(
-      (map) => fitDiary(map, diary.items, diary.focus, 48 + (fullscreen ? bottomTabBarHeightPx() : 0)),
+      (map) => fitDiary(map, diary.items, diary.focus, 48 + mapSheetHeightPx()),
       { when: () => variantRef.current === "diary" },
     );
   }, [variant, mapReady, diary.items, diary.focus, fullscreen]);
@@ -7350,6 +7310,72 @@ function VisitedMapSection({
     }
   }, [diaryFirst, mapReady, variant, municipalities, riddenQuery.data]);
 
+  const stageRef = useRef<HTMLElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    let start: { x: number; y: number } | null = null;
+    const touchStart = (event: TouchEvent) => {
+      const point = event.touches[0];
+      start = point && event.touches.length === 1 && !content.scrollTop &&
+        !window.matchMedia("(min-width: 900px)").matches &&
+        !(event.target as HTMLElement).closest("input,select,textarea,.map-stage-chips,.diary-days")
+        ? { x: point.clientX, y: point.clientY } : null;
+    };
+    const touchMove = (event: TouchEvent) => {
+      const point = event.touches[0];
+      if (start && point && event.cancelable && point.clientY - start.y > Math.abs(point.clientX - start.x)) event.preventDefault();
+    };
+    content.addEventListener("touchstart", touchStart, { passive: true });
+    content.addEventListener("touchmove", touchMove, { passive: false });
+    return () => {
+      content.removeEventListener("touchstart", touchStart);
+      content.removeEventListener("touchmove", touchMove);
+    };
+  }, []);
+  const dragRef = useRef<{ id: number; start: number; x: number; last: number; time: number; speed: number; active: boolean } | null>(null);
+  const sheetOffsets = () => {
+    const height = stageRef.current?.clientHeight ?? window.innerHeight;
+    return [height - 80, height * .5, height * .12];
+  };
+  const moveSheet = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    const delta = event.clientY - drag.start;
+    if (!drag.active) {
+      if (Math.abs(event.clientX - drag.x) > Math.abs(delta) || delta < -8) {
+        dragRef.current = null;
+        return;
+      }
+      if (delta < 10 || contentRef.current?.scrollTop) return;
+      drag.active = true;
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }
+    const now = performance.now();
+    drag.speed = (event.clientY - drag.last) / Math.max(1, now - drag.time);
+    drag.last = event.clientY;
+    drag.time = now;
+    const offsets = sheetOffsets();
+    const top = Math.max(offsets[2]!, Math.min(offsets[0]!, offsets[sheetLevel]! + delta));
+    stageRef.current?.style.setProperty("--sheet-drag-offset", `${top}px`);
+  };
+  const endSheetDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    dragRef.current = null;
+    stageRef.current?.style.removeProperty("--sheet-drag-offset");
+    if (!drag.active || event.type === "pointercancel") return;
+    const delta = event.clientY - drag.start;
+    if (delta === 0) return;
+    const offsets = sheetOffsets();
+    const position = offsets[sheetLevel]! + delta;
+    const speed = performance.now() - drag.time < 100 ? drag.speed : 0;
+    const target = Math.abs(speed) > .45 && Math.abs(delta) > 12
+      ? sheetLevel - Math.sign(speed)
+      : offsets.reduce((nearest, offset, index) => Math.abs(position - offset) < Math.abs(position - offsets[nearest]!) ? index : nearest, sheetLevel);
+    onSheetLevel(Math.max(0, Math.min(2, target)));
+  };
   return (
     <section
       aria-label={
@@ -7361,86 +7387,17 @@ function VisitedMapSection({
             ? "路線の記録"
             : "市区町村の記録"
       }
-      className="pt-3"
+      className="map-stage" data-level={sheetLevel} ref={stageRef}
     >
-      {/* Same opening as the スポット tab (pt-3 section, then the
-          sticky full-bleed map at the very top with the shared
-          MAP_PANE_HEIGHT): no header / intro text, no stats above
-          the map, so switching tabs never moves or resizes the map.
-          The frame button, the compact stats, the ledger, and the
-          record controls all follow below the map. On the
-          スポット tab (unification, subtask 1460) only the map
-          pane renders here — the spot list and its controls live
-          in App's スポット section, passed in as children below
-          the map pane (review round 1, finding 3). */}
-
-      {ledgerTab && visitedQuery.isPending && <p className="mt-3 text-sm text-[var(--dim)]">読み込み中…</p>}
-      {ledgerTab && visitedQuery.isError && (
-        <p className="mt-3 text-sm text-[var(--signal)]">
-          台帳の読み込みに失敗しました{" "}
-          <button type="button" className="underline" onClick={() => void visitedQuery.refetch()}>
-            再試行
-          </button>
-        </p>
-      )}
-
-      {ledgerTab && visitedQuery.data && totalVisited === 0 && !hasRiddenLines && (
-        <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-6 text-center">
-          <p className="font-[family-name:var(--font-display)] text-lg font-bold">まだ記録がありません</p>
-          <p className="mt-2 text-sm text-[var(--dim)]">
-            新しい市区町村でトリビアを受け取ると、ここに自動で追加されます。下のフォームから手動で記録することもできます。
-          </p>
-        </div>
-      )}
-
-      {/* Phase-2 layout: at xl this becomes a two-column grid via
-          placement classes on the same DOM children — map, frame
-          button, compact stats, and the record buttons/form in the
-          main column; the prefecture ledger and the ridden lines in
-          the side column. Below xl nothing is a grid and the children
-          stack in DOM order (map first, exactly like the スポット
-          tab), and no element remounts on resize. The ledger spans
-          the map-side rows and scrolls independently there
-          (overflow-y-auto); scrollRowFullyIntoView measures against
-          that pane. */}
-      <div
-        className={
-          (totalVisited > 0 || hasRiddenLines) && ledgerTab
-            ? "xl:grid xl:grid-cols-[minmax(0,1fr)_24rem] xl:gap-x-6"
-            : undefined
-        }
-      >
-      {(paneVisible || keepMapMounted) && (
-        <>
-          {/* Sticky map first — the exact same wrapper as the
-              スポット tab's pinned map (sticky, -mx-4 full-bleed,
-              mt-2 under the section's pt-3, shared MAP_PANE_HEIGHT),
-              so the map sits at the identical position and size on
-              all three tabs. The grid placement lives on the wrapper;
-              the map container inside keeps its own ref. On the
-              スポット tab the grid is off (see above), so the pane
-              stays full width exactly as the old spot map did. */}
-          {/* Fullscreen (subtask 1484): the wrapper goes fixed
-              inset-0 at z-30 — below the bottom tab bar's z-40, so
-              the bar stays on top of the map and tabs can still be
-              switched while fullscreen. The toggle button is a
-              direct child of this wrapper, so it stays visible in
-              the fallback / failure states too. */}
-          <div
-            className={
-              !paneVisible ? "hidden" : fullscreen
-                ? "fixed inset-0 z-30 bg-[var(--bg)]"
-                : "sticky top-0 z-20 -mx-4 mt-2 bg-[var(--bg)] pb-2 pt-1 xl:col-start-1 xl:row-start-1"
-            }
-          >
-          {/* showMapPane already includes the スポット tab
-              (showLiveMap || variant === "spots"), so no extra
-              variant term belongs here. */}
+      {document.getElementById("menu-town-stat") && createPortal(<><b>{totalVisited.toLocaleString()}</b>市区町村</>, document.getElementById("menu-town-stat")!)}
+      {document.getElementById("menu-line-stat") && createPortal(<><b>{networkRiddenKmText}</b>路線km</>, document.getElementById("menu-line-stat")!)}
+      <div className="map-stage-map">
+          {menuControl}
           {!mapFailed && showMapPane && (
-            <div className={fullscreen ? "relative h-full" : "relative"}>
+            <div className="relative h-full">
               <div
                 ref={mapContainerRef}
-                className={`${fullscreen ? "h-full" : MAP_PANE_HEIGHT} w-full overflow-hidden bg-[var(--surface-alt)]`}
+                className="h-full w-full overflow-hidden bg-[var(--surface-alt)]"
                 role="img"
                 aria-label={
                   variant === "diary"
@@ -7496,11 +7453,7 @@ function VisitedMapSection({
                     target="_blank"
                     rel="noopener"
                     className="pointer-events-auto absolute bottom-0 right-0 bg-[var(--bg)] px-1 text-[10px]"
-                    style={
-                      fullscreen
-                        ? { bottom: bottomTabBarHeightPx() }
-                        : undefined
-                    }
+
                   >
                     © OpenStreetMap contributors, Map Data Legal Notices
                   </a>
@@ -7614,15 +7567,53 @@ function VisitedMapSection({
               境界データの一部を読み込めませんでした。通信が戻れば自動で再取得します。
             </p>
           )}
-          <MapFullscreenButton fullscreen={fullscreen} onToggle={onToggleFullscreen} />
+          <div className="map-stage-controls">
+            {mapControls}
+            <button type="button" className="map-stage-fab map-stage-locate"
+              aria-label="Pixelの位置を取り直す" title="Pixelの位置を取り直す" disabled={retakeBusy || spotSortPending}
+              onClick={() => retakeSpotSort ? retakeSpotSort() : void retakeDeviceLocation()}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <circle cx="12" cy="12" r="7" /><path d="M12 2v3m0 14v3M2 12h3m14 0h3" />
+              </svg>
+            </button>
+            <MapFullscreenButton fullscreen={fullscreen} onToggle={onToggleFullscreen} />
           </div>
+      </div>
+      <div className="map-stage-sheet"
+        onPointerDown={(event) => {
+          if (window.matchMedia("(min-width: 900px)").matches || !event.isPrimary || event.button !== 0) return;
+          const grip = (event.target as HTMLElement).closest(".map-stage-grip");
+          if (!grip && (event.pointerType !== "touch" || contentRef.current?.scrollTop)) return;
+          dragRef.current = { id: event.pointerId, start: event.clientY, x: event.clientX, last: event.clientY, time: performance.now(), speed: 0, active: Boolean(grip) };
+          if (grip) event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={moveSheet} onPointerUp={endSheetDrag} onPointerCancel={endSheetDrag}>
+        <button type="button" className="map-stage-grip" aria-label="シートの高さ"
+          onClick={() => onSheetLevel(sheetLevel === 2 ? 0 : sheetLevel + 1)}>
+          <span />
+        </button>
+        <div className="map-stage-peek">
+          {variant === "spots" ? "スポット" : variant === "municipalities" ? "市区町村" : variant === "lines" ? "路線" : "日記"}
+        </div>
+        <div className="map-stage-content" ref={contentRef}>
+          {ledgerTab && visitedQuery.isPending && <p className="mt-3 text-sm text-[var(--dim)]">読み込み中…</p>}
+      {ledgerTab && visitedQuery.isError && (
+        <p className="mt-3 text-sm text-[var(--signal)]">
+          台帳の読み込みに失敗しました{" "}
+          <button type="button" className="underline" onClick={() => void visitedQuery.refetch()}>
+            再試行
+          </button>
+        </p>
+      )}
 
-          {/* The スポット tab's list and controls (passed in as
-              children from App): they render inside this grid div —
-              the sticky map pane's parent — so on the スポット tab
-              the pane stays pinned while the list scrolls beneath
-              it (review round 1, finding 3). On the record tabs no
-              children are passed, so this renders nothing. */}
+      {ledgerTab && visitedQuery.data && totalVisited === 0 && !hasRiddenLines && (
+        <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-6 text-center">
+          <p className="font-[family-name:var(--font-display)] text-lg font-bold">まだ記録がありません</p>
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            新しい市区町村でトリビアを受け取ると、ここに自動で追加されます。下のフォームから手動で記録することもできます。
+          </p>
+        </div>
+      )}
           {children}
           {selectedLedgerDay && (
             <button type="button" className="mt-2 min-h-10 text-sm text-[var(--accent)] underline"
@@ -7640,9 +7631,6 @@ function VisitedMapSection({
               the map (unification, subtask 1460). */}
           {ledgerTab && showLiveMap && !mapFailed && (
             <div className="mt-2 flex flex-wrap items-center gap-2 xl:col-start-1 xl:row-start-2">
-              {/* Fitting the camera to the current municipality is
-                  the 市区町村 tab's move; on the 路線 tab the row
-                  keeps only the shared re-take. */}
               {variant === "municipalities" && (
               <button
                 type="button"
@@ -7653,21 +7641,6 @@ function VisitedMapSection({
                 {locBusy ? "確認中…" : "今いる市区町村に合わせる"}
               </button>
               )}
-              {/* Same re-take as the スポット tab: pressing it reads
-                  the fresh Pixel position through App's map-only
-                  re-take, and on success the marker moves AND the
-                  camera flies to it (via the deviceLoc /
-                  cameraRequest props). On failure nothing moves —
-                  the notice below the buttons explains, and the
-                  marker on screen stays the previous position. */}
-              <button
-                type="button"
-                onClick={() => void retakeDeviceLocation()}
-                disabled={retakeBusy}
-                className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-medium disabled:opacity-40"
-              >
-                {retakeBusy ? "確認中…" : "Pixelの位置を取り直す"}
-              </button>
               {retakeNotice && (
                 <p className="basis-full text-xs text-[var(--dim)]" role="alert">
                   {retakeNotice.kind === "stale"
@@ -7810,7 +7783,7 @@ function VisitedMapSection({
               </span>
             </div>
             )}
-            <ConquestCharts
+            <div id="map-stage-charts"><ConquestCharts
               variant={variant}
               municipalities={municipalities}
               prefectures={prefectures}
@@ -7823,7 +7796,7 @@ function VisitedMapSection({
               municipalityProgressPct={municipalityProgressPct}
               lineProgressPct={lineProgressPct}
               onOperatorSelect={focusLineFromOperator}
-            />
+            /></div>
           </div>
           )}
 
@@ -8105,8 +8078,7 @@ function VisitedMapSection({
           )}
           </>
           )}
-        </>
-      )}
+
 
       {variant === "municipalities" && (
       <>
@@ -8121,6 +8093,7 @@ function VisitedMapSection({
         </button>
         <button
           type="button"
+          id="map-stage-ledger"
           onClick={downloadLedger}
           disabled={totalVisited === 0}
           className="flex-1 rounded-[var(--radius)] border border-[var(--border)] px-4 py-2.5 font-medium disabled:opacity-40"
@@ -8263,6 +8236,7 @@ function VisitedMapSection({
         />
       </div>
       )}
+        </div>
       </div>
     </section>
   );
@@ -9842,54 +9816,34 @@ export function App() {
      every loaded dataset mount once, and a switch only flips
      which family is the hero and which is the ghost underlay —
      see RecordMapVariant in map-variant.ts. */
-  const [tab, setTab] = useState<"spots" | "map" | "lines" | "diary" | "more">("spots");
+  const [tab, setTab] = useState<"spots" | "map" | "lines" | "diary">("spots");
   const diary = useDiary(tab === "diary");
   const [diaryFirst, setDiaryFirst] = useState<DiaryFirst | null>(null);
   const openDiaryDate = (day: string) => {
     diary.pick(day);
     setTab("diary");
   };
-  /* Map fullscreen (subtask 1484): one shared flag for the shared
-     map section, so switching tabs while fullscreen keeps the
-     newly shown map fullscreen too — the bottom tab bar stays on
-     top of the map (z-40 over the map pane's z-30) precisely so
-     the reader can switch tabs without leaving fullscreen. */
-  const [mapFullscreen, setMapFullscreen] = useState(false);
+  const [sheetLevel, setSheetLevel] = useState(1);
+  const mapFullscreen = sheetLevel === 0;
   const toggleMapFullscreen = useCallback(() => {
-    setMapFullscreen((v) => !v);
+    setSheetLevel((level) => level === 0 ? 1 : 0);
   }, []);
-  /* Esc leaves fullscreen (the CSS fullscreen has no browser
-     chrome to do it), and the page behind the fixed map must not
-     scroll while the map owns the viewport. The scroll lock is
-     the shared one (scroll-lock.ts): the spot detail sheet can
-     hold it at the same time, and the page unlocks only when
-     the last holder leaves. Escape is NOT consumed here when a
-     foreground layer already handled it: the detail sheet and
-     the delete dialog listen on document — ahead of this
-     window listener — and stop the event's propagation when
-     they close, so one Esc press closes only the front layer
-     (v89 review round 1, finding 5). */
-  useEffect(() => {
-    if (!mapFullscreen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMapFullscreen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    const releaseScrollLock = acquireScrollLock();
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      releaseScrollLock();
-    };
-  }, [mapFullscreen]);
-  /* Fullscreen is carried between the MAP tabs only (v89 review
-     round 1, finding 4): the その他 tab has no map, so moving
-     there exits fullscreen — otherwise the map and its exit
-     button unmount while the flag (and the scroll lock above)
-     stay on, freezing the dashboard's scroll until the reader
-     happens back onto a map tab. */
-  useEffect(() => {
-    if (tab === "more") setMapFullscreen(false);
-  }, [tab]);
+  const menuRef = useRef<HTMLDialogElement>(null);
+  const [menuPage, setMenuPage] = useState<"home" | "dashboard" | "add" | "settings">("home");
+  const openMenu = () => {
+    setMenuPage("home");
+    menuRef.current?.showModal();
+  };
+  const openMenuPage = (page: "dashboard" | "add" | "settings") => {
+    setMenuPage(page);
+    menuRef.current?.scrollTo(0, 0);
+  };
+  const menuToMode = (mode: "spots" | "map" | "lines", target?: string) => {
+    menuRef.current?.close();
+    setTab(mode);
+    setSheetLevel(1);
+    if (target) requestAnimationFrame(() => document.getElementById(target)?.scrollIntoView({ block: "start" }));
+  };
   /* Save-failure messages rendered next to the control that failed.
      Each mutation below reports through onError into one of these, so
      the SDK's bottom failure notice never duplicates an in-page error. */
@@ -10600,30 +10554,38 @@ export function App() {
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
-      {/* Widening: on wide screens every tab gets the wider column
-          (max-w-5xl from 1280px up) — the spot list so long memos
-          and card actions have room (phase 1), the map tab so the
-          visited view can run two columns (phase 2), and the その他
-          tab so the dashboard and the management sections can sit
-          side by side (phase 4). The width is a plain class switch
-          on the same element, and nothing remounts on resize or
-          theme change. On the その他 tab the same <main> also
-          becomes the two-column grid at xl; the sections (and the
-          right-column wrapper) carry the placement classes, so below
-          xl they stack in the exact
-          previous reading order (dashboard → add/import → settings),
-          with the tab's top padding moved onto <main> so the two
-          columns start at the same height. Subtask 450: from 1536px
-          up the column widens again (2xl:max-w-7xl, 1280px of
-          content) so the dashboard's stats strip can span the full
-          width and the スポット tab can run its controls as a left
-          rail beside the list; below 2xl nothing changes. Round-1
-          re-review fix: the 2xl widening applies to the スポット
-          and その他 tabs only — on the map tab the wider column
-          also stretched the fallback image (385px → 545px tall)
-          and pushed the 「地図を再読み込み」 button off-screen at
-          1600×600, so the map tab keeps the xl width. */}
-      <main className={`mx-auto w-full max-w-3xl px-4 pb-28 xl:max-w-5xl ${tab === "spots" || tab === "more" ? "2xl:max-w-7xl" : ""} ${tab === "more" ? "pt-5 xl:grid xl:grid-cols-[minmax(0,1fr)_24rem] xl:items-start xl:gap-x-6" : ""}`}>
+      <main>
+        <dialog className="map-stage-menu" ref={menuRef} aria-label="メニュー">
+          <header>
+            <h2>メニュー</h2>
+            {menuPage !== "home" && <button type="button" onClick={() => setMenuPage("home")}>戻る</button>}
+            <button type="button" className="map-stage-close" aria-label="閉じる"
+              onClick={() => menuRef.current?.close()}>×</button>
+          </header>
+          {menuPage === "home" && <>
+            <div className="map-stage-menu-stats">
+              <div><b>{remaining.toLocaleString()}</b>行ってみたい</div>
+              <div><b>{visitedCount.toLocaleString()}</b>訪問済み</div>
+              <div id="menu-town-stat" />
+              <div id="menu-line-stat" />
+            </div>
+            <p>記録をふりかえる</p>
+            <div className="map-stage-menu-group">
+              <button type="button" onClick={() => openMenuPage("dashboard")}>ダッシュボード</button>
+              <button type="button" onClick={() => menuToMode("map", "map-stage-charts")}>制覇グラフ</button>
+              <button type="button" onClick={() => menuToMode("map", "map-stage-ledger")}>市区町村・路線の台帳（Markdown）</button>
+            </div>
+            <p>スポット</p>
+            <div className="map-stage-menu-group">
+              <button type="button" onClick={() => menuToMode("spots")}>スポット管理</button>
+              <button type="button" onClick={() => { setShowAdd(false); setShowImport(true); openMenuPage("add"); }}>保存リストを取り込む</button>
+            </div>
+            <p>設定</p>
+            <div className="map-stage-menu-group">
+              <button type="button" onClick={() => openMenuPage("settings")}>近づいたときの呼びかけ</button>
+              <button type="button" onClick={() => openMenuPage("settings")}>表示テーマ</button>
+            </div>
+          </>}
         {/* ===== dashboard (その他 tab) =====
             Subtask 450: the stats + progress strip spans the full
             width at xl (col 1 / -1), so the five stat cells get
@@ -10631,7 +10593,7 @@ export function App() {
             リスト別 block below is its own section in the left
             column. Below xl both sections stack in the previous
             reading order (stats → progress → lists). */}
-        {tab === "more" && (
+        {menuPage === "dashboard" && (
         <section aria-label="ダッシュボード" className="xl:col-start-1 xl:col-end-3 xl:row-start-1">
           <h2 className="font-[family-name:var(--font-display)] text-lg font-bold">ダッシュボード</h2>
           {/* 最終更新 lives in its own strip under the heading: a
@@ -10713,7 +10675,7 @@ export function App() {
             keeps its own {tab === "more"} conditional; the add/import
             and settings sections share one, inside their right-column
             wrapper (round-1 re-review fix). */}
-        {tab === "more" && (
+        {menuPage === "dashboard" && (
         <section aria-label="リスト別" className="xl:col-start-1 xl:row-start-2">
           {/* リスト別 loading: a plain 読み込み中… line (plus the
               rows' skeleton) on the first load only; polls with data
@@ -10784,22 +10746,266 @@ export function App() {
 
         )}
 
-        {/* ===== map tabs: ONE map serves all three =====
-            The map section is the whole tab and opens directly
-            (its map is pinned to the top of the viewport, fitted by
-            default to the municipality the reader is in, or to
-            location + nearest spot on the スポット tab). The old
-            all-spots distribution map that followed below it was
-            removed at the reader's request. The section renders
-            while ANY map tab is active (the split, subtask 1439;
-            the unification, subtask 1460): one mount serves all
-            three, and `variant` alone decides which family is the
-            hero — switching tabs never remounts the map or
-            refetches a dataset. The スポット tab's controls and
-            list ride inside it as children, so the pinned map
-            stays put while the list scrolls (review round 1,
-            finding 3). */}
-        {(tab === "map" || tab === "lines" || tab === "spots" || tab === "diary") && (
+        {(menuPage === "add" || menuPage === "settings") && (
+        <div className="mt-8 xl:col-start-2 xl:row-start-2 xl:mt-0">
+        <section aria-label="スポットの追加と取り込み" hidden={menuPage !== "add"}>
+          <h2 className="font-[family-name:var(--font-display)] text-lg font-bold">追加・取り込み</h2>
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => { setAddError(null); setShowAdd((v) => !v); setShowImport(false); }}
+              aria-expanded={showAdd}
+              className="flex-1 rounded-[var(--radius)] bg-[var(--accent)] px-4 py-2.5 font-medium text-[var(--accent-ink)]"
+            >
+              ＋ スポットを追加
+            </button>
+            <button
+              type="button"
+              onClick={() => { setShowImport((v) => !v); setShowAdd(false); }}
+              aria-expanded={showImport}
+              className="flex-1 rounded-[var(--radius)] border border-[var(--accent)] px-4 py-2.5 font-medium text-[var(--accent)]"
+            >
+              ファイルから取り込む
+            </button>
+          </div>
+
+          {showAdd && (
+            <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-4">
+              <SpotForm
+                submitLabel="追加する"
+                busy={addMutation.isPending}
+                onSubmit={(row) => addMutation.mutate(row)}
+                onCancel={() => setShowAdd(false)}
+                listNames={listNames}
+                defaultList={listFilter}
+              />
+              {addError && <p className="mt-2 text-sm text-[var(--signal)]">{addError}</p>}
+            </div>
+          )}
+
+          {showImport && (
+            <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-4">
+              <h3 className="font-[family-name:var(--font-display)] font-bold">保存リストを取り込む</h3>
+              <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-[var(--dim)]">
+                <li>Google Takeout（takeout.google.com）で「地図（あなたのプレイス）」を書き出す</li>
+                <li>リストごとのCSV（またはGeoJSON）ファイルが手に入る</li>
+                <li>ここでファイルを選ぶだけ。重複したスポットはスキップされますが、メモが変わっていれば最新のメモに更新され、タグ列があればタグも取り込まれます</li>
+              </ol>
+              <div className="mt-3">
+                <label htmlFor="import-category" className="mb-1 block text-sm font-medium">取り込み先のリスト</label>
+                <input
+                  id="import-category"
+                  {...FIELDS.bulkImportSpots.spots.category}
+                  className="w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2"
+                  value={importCategory}
+                  onChange={(e) => setImportCategory(e.target.value)}
+                  list="import-list-names"
+                  placeholder="行ってみたい"
+                />
+                <datalist id="import-list-names">
+                  {listNames.map((n) => (
+                    <option key={n} value={n} />
+                  ))}
+                </datalist>
+                <p className="mt-1 text-xs text-[var(--dim)]">ファイル内の全スポットがこのリストに入ります（既存リスト名でも新しい名前でもOK）</p>
+              </div>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".csv,.geojson,.json"
+                className="hidden"
+                aria-label="取り込むファイルを選ぶ"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleFile(f);
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className="mt-3 w-full rounded-[var(--radius)] bg-[var(--accent)] px-4 py-2.5 font-medium text-[var(--accent-ink)]"
+              >
+                ファイルを選ぶ（CSV / GeoJSON）
+              </button>
+              {importRows && (
+                <div className="mt-3 rounded-lg bg-[var(--surface-alt)] p-3 text-sm">
+                  <p>「{importFileName}」から {importRows.length}件 読み取れました（座標つき {importRows.filter((r) => r.lat !== null && r.lat !== undefined).length}件）</p>
+                  <button
+                    type="button"
+                    onClick={() => void runImport()}
+                    className="mt-2 w-full rounded-[var(--radius)] bg-[var(--signal)] px-4 py-2.5 font-bold text-white"
+                  >
+                    {importRows.length}件を取り込む
+                  </button>
+                </div>
+              )}
+              {importState.phase === "working" && (
+                <p className="mt-3 text-sm">取り込み中… {importState.done} / {importState.total}件</p>
+              )}
+              {importState.phase === "done" && (
+                <p className="mt-3 text-sm font-medium">
+                  取り込み完了： {importState.inserted}件を追加
+                  {importState.updated > 0 && `、既存${importState.updated}件のメモを更新`}
+                  {importState.tagsUpdated > 0 && `、既存${importState.tagsUpdated}件のタグを更新`}
+                  {importState.skipped > 0 && `、${importState.skipped}件は重複でスキップ`}
+                </p>
+              )}
+              {importState.phase === "error" && (
+                <p className="mt-3 text-sm text-[var(--signal)]">{importState.message}</p>
+              )}
+            </div>
+          )}
+        </section>
+
+        <section hidden={menuPage !== "settings"} aria-label="設定" className="mt-8">
+          <h2 className="font-[family-name:var(--font-display)] text-lg font-bold">設定</h2>
+          {/* 表示テーマ (phase 5): a manual override for the page's
+              light / dark tokens. Switching only flips the
+              data-theme attribute on <html> (see the theme state
+              above), so nothing on this page — form input, the
+              selected spot, the filters — is lost in the switch. */}
+          <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h3 className="text-sm font-bold">表示テーマ</h3>
+              <div className="flex rounded-full border border-[var(--border)] p-0.5" role="group" aria-label="表示テーマの切り替え">
+                {(
+                  [
+                    { key: "system", label: "システム連動" },
+                    { key: "light", label: "ライト" },
+                    { key: "dark", label: "ダーク" },
+                  ] as const
+                ).map((t) => {
+                  const active = theme === t.key;
+                  return (
+                    <button
+                      key={t.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setTheme(t.key)}
+                      className={`rounded-full px-3 py-1.5 text-sm ${
+                        active
+                          ? "bg-[var(--accent)] font-bold text-[var(--accent-ink)]"
+                          : "font-medium text-[var(--dim)]"
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              端末のライト／ダーク設定に合わせるか、どちらかに固定できます。この端末での表示だけに効きます。
+            </p>
+          </div>
+
+          <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-4">
+            <div className="flex items-center gap-3">
+              <label htmlFor="radius-select" className="text-sm font-medium">近接通知の半径</label>
+              <select
+                id="radius-select"
+                value={radiusM}
+                onChange={(e) => radiusMutation.mutate(Number(e.target.value))}
+                disabled={settings.isPending || radiusMutation.isPending}
+                className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 font-medium disabled:opacity-50"
+              >
+                {RADIUS_OPTIONS.map((r) => (
+                  <option key={r} value={r}>{r}m</option>
+                ))}
+              </select>
+              {radiusMutation.isPending && <span className="text-sm text-[var(--dim)]">保存中…</span>}
+            </div>
+            {settings.isError && (
+              <p className="mt-2 text-sm text-[var(--signal)]">
+                設定の読み込みに失敗しました{" "}
+                <button type="button" className="underline" onClick={() => void settings.refetch()}>再試行</button>
+              </p>
+            )}
+            {radiusError && <p className="mt-2 text-sm text-[var(--signal)]">{radiusError}</p>}
+            <p className="mt-3 text-sm text-[var(--dim)]">
+              近くにあるスポットのお知らせはチャットで届きます。この画面はスポットの登録・整理専用で、現在地の監視は行いません。座標付きの未訪問スポットが通知の対象です。
+            </p>
+          </div>
+
+          <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-4">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-bold">近づいたとき、メモを引用して呼びかける</h3>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={memoTeaseEnabled}
+                aria-label="メモの引用呼びかけを有効にする"
+                disabled={settings.isPending || memoTeaseMutation.isPending}
+                onClick={() => memoTeaseMutation.mutate({ memoTeaseEnabled: !memoTeaseEnabled })}
+                className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+                  memoTeaseEnabled ? "bg-[var(--accent)]" : "bg-[var(--border)]"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
+                    memoTeaseEnabled ? "left-[1.375rem]" : "left-0.5"
+                  }`}
+                />
+              </button>
+            </div>
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              ONにすると、スポットの近くでお知らせするときに、そのスポットに書かれたメモを引用してメインチャットで声をかけます。メモがないスポットでは通常のお知らせになります。
+            </p>
+            <div className="mt-3">
+              <label htmlFor="memo-tease-template" className="mb-1 block text-sm font-medium">
+                呼びかけの文
+              </label>
+              <textarea
+                id="memo-tease-template"
+                {...FIELDS.updateSettings.memoTeaseTemplate}
+                className="w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base text-[var(--text)]"
+                rows={2}
+                value={memoTeaseTemplate}
+                onChange={(e) => setTemplateDraft(e.target.value)}
+                disabled={!memoTeaseEnabled}
+              />
+              <p className="mt-1 text-xs text-[var(--dim)]">
+                {"{メモ}"} はスポットのメモ、{"{スポット名}"} はスポット名に置き換わります
+              </p>
+              {templateDraft !== null && templateDraft !== settings.data?.memoTeaseTemplate && (
+                <button
+                  type="button"
+                  onClick={() => memoTeaseMutation.mutate({ memoTeaseTemplate })}
+                  disabled={memoTeaseMutation.isPending || !memoTeaseTemplate.trim()}
+                  className="mt-2 rounded-[var(--radius)] bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--accent-ink)] disabled:opacity-50"
+                >
+                  {memoTeaseMutation.isPending ? "保存中…" : "呼びかけの文を保存"}
+                </button>
+              )}
+              {memoTeaseError && (
+                <p className="mt-2 text-sm text-[var(--signal)]">{memoTeaseError}</p>
+              )}
+            </div>
+            <div className="mt-4">
+              <p className="text-xs font-bold tracking-wide text-[var(--dim)]">
+                チャットでの見え方{previewSpot ? `（「${previewSpot.name}」の実際のメモで表示）` : "（表示例）"}
+              </p>
+              <div className="mt-2 max-w-md rounded-2xl rounded-tl-md bg-[var(--surface-alt)] px-3.5 py-3">
+                <p className="text-base leading-relaxed">
+                  ねえねえ、近くに「{previewName}」があるよ〜！
+                  {memoTeaseEnabled && (
+                    <>
+                      <br />
+                      {previewCallout}
+                    </>
+                  )}
+                </p>
+              </div>
+              {!memoTeaseEnabled && (
+                <p className="mt-1 text-xs text-[var(--dim)]">OFFの間はメモの引用なしでお知らせします</p>
+              )}
+            </div>
+          </div>
+        </section>
+        </div>
+        )}
+        </dialog>
           <VisitedMapSection
             active
             variant={tab === "map" ? "municipalities" : tab}
@@ -10809,7 +11015,9 @@ export function App() {
             theme={theme}
             deviceLoc={deviceLocation}
             cameraRequest={mapCameraRequest}
-            onRetakeDeviceLocation={() => retakeMapDeviceLocation("visited")}
+            onRetakeDeviceLocation={() => retakeMapDeviceLocation(tab === "spots" ? "spots" : "visited")}
+            retakeSpotSort={tab === "spots" && sortChoice === "device" ? () => acquireDeviceOrigin("spots") : undefined}
+            spotSortPending={tab === "spots" && devicePending}
             visitFilter={filter}
             listFilter={listFilter}
             tagFilter={tagFilter}
@@ -10818,6 +11026,76 @@ export function App() {
             onSpotTap={openDetailFromMap}
             fullscreen={mapFullscreen}
             onToggleFullscreen={toggleMapFullscreen}
+            sheetLevel={sheetLevel}
+            onSheetLevel={setSheetLevel}
+            menuControl={<button className="map-stage-fab map-stage-menu-button" type="button" aria-label="メニュー" onClick={openMenu}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+            </button>}
+            mapControls={(
+      <nav
+        aria-label="画面の切り替え"
+        className="map-stage-modes"
+      >
+          {(
+            [
+              {
+                key: "spots",
+                label: "スポット",
+                icon: (
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                    <path d="M9 6h11M9 12h11M9 18h11" />
+                    <circle cx="4.5" cy="6" r="1.2" fill="currentColor" stroke="none" />
+                    <circle cx="4.5" cy="12" r="1.2" fill="currentColor" stroke="none" />
+                    <circle cx="4.5" cy="18" r="1.2" fill="currentColor" stroke="none" />
+                  </svg>
+                ),
+              },
+              {
+                key: "map",
+                label: "市区町村",
+                icon: (
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2ZM9 4v14M15 6v14" />
+                  </svg>
+                ),
+              },
+              {
+                key: "lines",
+                label: "路線",
+                icon: (
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="5" y="3" width="14" height="13" rx="3" />
+                    <path d="M5 10h14" />
+                    <circle cx="9" cy="13.2" r="0.7" fill="currentColor" stroke="none" />
+                    <circle cx="15" cy="13.2" r="0.7" fill="currentColor" stroke="none" />
+                    <path d="M8.5 20.5 10.2 16M15.5 20.5 13.8 16" />
+                  </svg>
+                ),
+              },
+              {
+                key: "diary",
+                label: "日記",
+                icon: <DiaryIcon mode="book" />,
+              },
+            ] as const
+          ).map((t) => {
+            const active = tab === t.key;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => setTab(t.key)}
+                aria-current={active ? "page" : undefined}
+                className={active ? "on" : undefined}
+              >
+                {t.icon}
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+      </nav>
+            )}
+
           >
             {tab === "diary" && <DiarySection model={diary} onOpenFirst={(record) => {
               setDiaryFirst({ ...record });
@@ -11025,16 +11303,6 @@ export function App() {
                       <>（{deviceAgeMinutes(deviceOriginAt)}分前の位置）</>
                     )}
                   </span>
-                  {originKind === "device" && (
-                    <button
-                      type="button"
-                      onClick={() => acquireDeviceOrigin("spots")}
-                      disabled={devicePending}
-                      className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm disabled:opacity-40"
-                    >
-                      {devicePending ? "確認中…" : "Pixelの位置を取り直す"}
-                    </button>
-                  )}
                 </p>
               )}
               {sortChoice === "device" && devicePending && !distanceActive && (
@@ -11411,357 +11679,8 @@ export function App() {
 
             )}
           </VisitedMapSection>
-        )}
 
-        {/* ===== add / import + settings (その他 tab) =====
-            Round-1 re-review fix: the two right-column sections
-            share one wrapper in grid row 2, so expanding the
-            リスト別 block (row 2, left column) can no longer push
-            設定 down — the wrapper's children stack from its top
-            no matter how tall the row grows. Below xl the wrapper
-            is a plain div and the sections stack in the previous
-            reading order (dashboard → lists → add/import →
-            settings). */}
-        {tab === "more" && (
-        <div className="mt-8 xl:col-start-2 xl:row-start-2 xl:mt-0">
-        <section aria-label="スポットの追加と取り込み">
-          <h2 className="font-[family-name:var(--font-display)] text-lg font-bold">追加・取り込み</h2>
-          <div className="mt-3 flex gap-2">
-            <button
-              type="button"
-              onClick={() => { setAddError(null); setShowAdd((v) => !v); setShowImport(false); }}
-              aria-expanded={showAdd}
-              className="flex-1 rounded-[var(--radius)] bg-[var(--accent)] px-4 py-2.5 font-medium text-[var(--accent-ink)]"
-            >
-              ＋ スポットを追加
-            </button>
-            <button
-              type="button"
-              onClick={() => { setShowImport((v) => !v); setShowAdd(false); }}
-              aria-expanded={showImport}
-              className="flex-1 rounded-[var(--radius)] border border-[var(--accent)] px-4 py-2.5 font-medium text-[var(--accent)]"
-            >
-              ファイルから取り込む
-            </button>
-          </div>
-
-          {showAdd && (
-            <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-4">
-              <SpotForm
-                submitLabel="追加する"
-                busy={addMutation.isPending}
-                onSubmit={(row) => addMutation.mutate(row)}
-                onCancel={() => setShowAdd(false)}
-                listNames={listNames}
-                defaultList={listFilter}
-              />
-              {addError && <p className="mt-2 text-sm text-[var(--signal)]">{addError}</p>}
-            </div>
-          )}
-
-          {showImport && (
-            <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-4">
-              <h3 className="font-[family-name:var(--font-display)] font-bold">保存リストを取り込む</h3>
-              <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-[var(--dim)]">
-                <li>Google Takeout（takeout.google.com）で「地図（あなたのプレイス）」を書き出す</li>
-                <li>リストごとのCSV（またはGeoJSON）ファイルが手に入る</li>
-                <li>ここでファイルを選ぶだけ。重複したスポットはスキップされますが、メモが変わっていれば最新のメモに更新され、タグ列があればタグも取り込まれます</li>
-              </ol>
-              <div className="mt-3">
-                <label htmlFor="import-category" className="mb-1 block text-sm font-medium">取り込み先のリスト</label>
-                <input
-                  id="import-category"
-                  {...FIELDS.bulkImportSpots.spots.category}
-                  className="w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2"
-                  value={importCategory}
-                  onChange={(e) => setImportCategory(e.target.value)}
-                  list="import-list-names"
-                  placeholder="行ってみたい"
-                />
-                <datalist id="import-list-names">
-                  {listNames.map((n) => (
-                    <option key={n} value={n} />
-                  ))}
-                </datalist>
-                <p className="mt-1 text-xs text-[var(--dim)]">ファイル内の全スポットがこのリストに入ります（既存リスト名でも新しい名前でもOK）</p>
-              </div>
-              <input
-                ref={fileRef}
-                type="file"
-                accept=".csv,.geojson,.json"
-                className="hidden"
-                aria-label="取り込むファイルを選ぶ"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleFile(f);
-                  e.target.value = "";
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                className="mt-3 w-full rounded-[var(--radius)] bg-[var(--accent)] px-4 py-2.5 font-medium text-[var(--accent-ink)]"
-              >
-                ファイルを選ぶ（CSV / GeoJSON）
-              </button>
-              {importRows && (
-                <div className="mt-3 rounded-lg bg-[var(--surface-alt)] p-3 text-sm">
-                  <p>「{importFileName}」から {importRows.length}件 読み取れました（座標つき {importRows.filter((r) => r.lat !== null && r.lat !== undefined).length}件）</p>
-                  <button
-                    type="button"
-                    onClick={() => void runImport()}
-                    className="mt-2 w-full rounded-[var(--radius)] bg-[var(--signal)] px-4 py-2.5 font-bold text-white"
-                  >
-                    {importRows.length}件を取り込む
-                  </button>
-                </div>
-              )}
-              {importState.phase === "working" && (
-                <p className="mt-3 text-sm">取り込み中… {importState.done} / {importState.total}件</p>
-              )}
-              {importState.phase === "done" && (
-                <p className="mt-3 text-sm font-medium">
-                  取り込み完了： {importState.inserted}件を追加
-                  {importState.updated > 0 && `、既存${importState.updated}件のメモを更新`}
-                  {importState.tagsUpdated > 0 && `、既存${importState.tagsUpdated}件のタグを更新`}
-                  {importState.skipped > 0 && `、${importState.skipped}件は重複でスキップ`}
-                </p>
-              )}
-              {importState.phase === "error" && (
-                <p className="mt-3 text-sm text-[var(--signal)]">{importState.message}</p>
-              )}
-            </div>
-          )}
-        </section>
-
-        <section aria-label="設定" className="mt-8">
-          <h2 className="font-[family-name:var(--font-display)] text-lg font-bold">設定</h2>
-          {/* 表示テーマ (phase 5): a manual override for the page's
-              light / dark tokens. Switching only flips the
-              data-theme attribute on <html> (see the theme state
-              above), so nothing on this page — form input, the
-              selected spot, the filters — is lost in the switch. */}
-          <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="text-sm font-bold">表示テーマ</h3>
-              <div className="flex rounded-full border border-[var(--border)] p-0.5" role="group" aria-label="表示テーマの切り替え">
-                {(
-                  [
-                    { key: "system", label: "システム連動" },
-                    { key: "light", label: "ライト" },
-                    { key: "dark", label: "ダーク" },
-                  ] as const
-                ).map((t) => {
-                  const active = theme === t.key;
-                  return (
-                    <button
-                      key={t.key}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setTheme(t.key)}
-                      className={`rounded-full px-3 py-1.5 text-sm ${
-                        active
-                          ? "bg-[var(--accent)] font-bold text-[var(--accent-ink)]"
-                          : "font-medium text-[var(--dim)]"
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <p className="mt-2 text-sm text-[var(--dim)]">
-              端末のライト／ダーク設定に合わせるか、どちらかに固定できます。この端末での表示だけに効きます。
-            </p>
-          </div>
-
-          <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-4">
-            <div className="flex items-center gap-3">
-              <label htmlFor="radius-select" className="text-sm font-medium">近接通知の半径</label>
-              <select
-                id="radius-select"
-                value={radiusM}
-                onChange={(e) => radiusMutation.mutate(Number(e.target.value))}
-                disabled={settings.isPending || radiusMutation.isPending}
-                className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 font-medium disabled:opacity-50"
-              >
-                {RADIUS_OPTIONS.map((r) => (
-                  <option key={r} value={r}>{r}m</option>
-                ))}
-              </select>
-              {radiusMutation.isPending && <span className="text-sm text-[var(--dim)]">保存中…</span>}
-            </div>
-            {settings.isError && (
-              <p className="mt-2 text-sm text-[var(--signal)]">
-                設定の読み込みに失敗しました{" "}
-                <button type="button" className="underline" onClick={() => void settings.refetch()}>再試行</button>
-              </p>
-            )}
-            {radiusError && <p className="mt-2 text-sm text-[var(--signal)]">{radiusError}</p>}
-            <p className="mt-3 text-sm text-[var(--dim)]">
-              近くにあるスポットのお知らせはチャットで届きます。この画面はスポットの登録・整理専用で、現在地の監視は行いません。座標付きの未訪問スポットが通知の対象です。
-            </p>
-          </div>
-
-          <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-4">
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="text-sm font-bold">近づいたとき、メモを引用して呼びかける</h3>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={memoTeaseEnabled}
-                aria-label="メモの引用呼びかけを有効にする"
-                disabled={settings.isPending || memoTeaseMutation.isPending}
-                onClick={() => memoTeaseMutation.mutate({ memoTeaseEnabled: !memoTeaseEnabled })}
-                className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
-                  memoTeaseEnabled ? "bg-[var(--accent)]" : "bg-[var(--border)]"
-                }`}
-              >
-                <span
-                  className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
-                    memoTeaseEnabled ? "left-[1.375rem]" : "left-0.5"
-                  }`}
-                />
-              </button>
-            </div>
-            <p className="mt-2 text-sm text-[var(--dim)]">
-              ONにすると、スポットの近くでお知らせするときに、そのスポットに書かれたメモを引用してメインチャットで声をかけます。メモがないスポットでは通常のお知らせになります。
-            </p>
-            <div className="mt-3">
-              <label htmlFor="memo-tease-template" className="mb-1 block text-sm font-medium">
-                呼びかけの文
-              </label>
-              <textarea
-                id="memo-tease-template"
-                {...FIELDS.updateSettings.memoTeaseTemplate}
-                className="w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base text-[var(--text)]"
-                rows={2}
-                value={memoTeaseTemplate}
-                onChange={(e) => setTemplateDraft(e.target.value)}
-                disabled={!memoTeaseEnabled}
-              />
-              <p className="mt-1 text-xs text-[var(--dim)]">
-                {"{メモ}"} はスポットのメモ、{"{スポット名}"} はスポット名に置き換わります
-              </p>
-              {templateDraft !== null && templateDraft !== settings.data?.memoTeaseTemplate && (
-                <button
-                  type="button"
-                  onClick={() => memoTeaseMutation.mutate({ memoTeaseTemplate })}
-                  disabled={memoTeaseMutation.isPending || !memoTeaseTemplate.trim()}
-                  className="mt-2 rounded-[var(--radius)] bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--accent-ink)] disabled:opacity-50"
-                >
-                  {memoTeaseMutation.isPending ? "保存中…" : "呼びかけの文を保存"}
-                </button>
-              )}
-              {memoTeaseError && (
-                <p className="mt-2 text-sm text-[var(--signal)]">{memoTeaseError}</p>
-              )}
-            </div>
-            <div className="mt-4">
-              <p className="text-xs font-bold tracking-wide text-[var(--dim)]">
-                チャットでの見え方{previewSpot ? `（「${previewSpot.name}」の実際のメモで表示）` : "（表示例）"}
-              </p>
-              <div className="mt-2 max-w-md rounded-2xl rounded-tl-md bg-[var(--surface-alt)] px-3.5 py-3">
-                <p className="text-base leading-relaxed">
-                  ねえねえ、近くに「{previewName}」があるよ〜！
-                  {memoTeaseEnabled && (
-                    <>
-                      <br />
-                      {previewCallout}
-                    </>
-                  )}
-                </p>
-              </div>
-              {!memoTeaseEnabled && (
-                <p className="mt-1 text-xs text-[var(--dim)]">OFFの間はメモの引用なしでお知らせします</p>
-              )}
-            </div>
-          </div>
-        </section>
-        </div>
-        )}
       </main>
-
-      {/* ===== bottom tab bar ===== */}
-      <nav
-        aria-label="画面の切り替え"
-        data-bottom-tab-bar
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border)] bg-[var(--surface)] pb-[env(safe-area-inset-bottom)]"
-      >
-        <div className="mx-auto flex w-full max-w-3xl xl:max-w-5xl 2xl:max-w-7xl">
-          {(
-            [
-              {
-                key: "spots",
-                label: "スポット",
-                icon: (
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-                    <path d="M9 6h11M9 12h11M9 18h11" />
-                    <circle cx="4.5" cy="6" r="1.2" fill="currentColor" stroke="none" />
-                    <circle cx="4.5" cy="12" r="1.2" fill="currentColor" stroke="none" />
-                    <circle cx="4.5" cy="18" r="1.2" fill="currentColor" stroke="none" />
-                  </svg>
-                ),
-              },
-              {
-                key: "map",
-                label: "市区町村",
-                icon: (
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2ZM9 4v14M15 6v14" />
-                  </svg>
-                ),
-              },
-              {
-                key: "lines",
-                label: "路線",
-                icon: (
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <rect x="5" y="3" width="14" height="13" rx="3" />
-                    <path d="M5 10h14" />
-                    <circle cx="9" cy="13.2" r="0.7" fill="currentColor" stroke="none" />
-                    <circle cx="15" cy="13.2" r="0.7" fill="currentColor" stroke="none" />
-                    <path d="M8.5 20.5 10.2 16M15.5 20.5 13.8 16" />
-                  </svg>
-                ),
-              },
-              {
-                key: "diary",
-                label: "日記",
-                icon: <DiaryIcon mode="book" />,
-              },
-              {
-                key: "more",
-                label: "その他",
-                icon: (
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-                    <path d="M4 8h9M17.5 8H20M4 16h3.5M12 16h8" />
-                    <circle cx="15" cy="8" r="2.2" />
-                    <circle cx="9.5" cy="16" r="2.2" />
-                  </svg>
-                ),
-              },
-            ] as const
-          ).map((t) => {
-            const active = tab === t.key;
-            return (
-              <button
-                key={t.key}
-                type="button"
-                onClick={() => setTab(t.key)}
-                aria-current={active ? "page" : undefined}
-                className={`flex flex-1 flex-col items-center gap-0.5 py-2 text-xs ${
-                  active ? "font-bold text-[var(--accent)]" : "font-medium text-[var(--dim)]"
-                }`}
-              >
-                {t.icon}
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
 
       {/* ===== delete confirmation dialog ===== */}
       {confirmDelete && (
