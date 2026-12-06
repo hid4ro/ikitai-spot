@@ -1,5 +1,5 @@
 import { diaryItems } from "../client/src/diary-view";
-import { diaryEntrySchema, saveDiarySchema } from "../shared/diary";
+import { diaryEntrySchema, diaryTransitSchema, saveDiarySchema } from "../shared/diary";
 import { runTrial, type RunOptions } from "./trial-diary-routes";
 
 function jstClock(value: string) {
@@ -11,15 +11,28 @@ const evidenceRank: Record<string, number> = {
   "fix-800m-supported": 3, pattern: 4, calendar: 5,
 };
 
-export function stageDiaryTransit(input: unknown, options: RunOptions) {
+type StageOptions = RunOptions & { observedRail?: Record<string, unknown> };
+
+export function stageDiaryTransit(input: unknown, options: StageOptions) {
   const day=saveDiarySchema.parse(input);
   const trial=runTrial(day.markdown,options);
   const moves=day.items?.filter(item=>item.kind==="move")??[];
   const candidates=new Map(trial.results.filter(row=>row.selected).map(row=>[row.id,row]));
   const gaps=day.items?.filter(item=>item.kind==="gap")??[];
   const items=day.items?.map(item=>{
-    if (item.kind!=="move" || (item.mode!=="train" && item.mode!=="unknown") || item.transit) return item;
+    if (item.kind!=="move" || item.transit) return item;
     const clock=jstClock(item.start);
+    // A separately corroborated rail segment can survive a recording gap.
+    // Keep both the original recorded path and the separate gap item.
+    const observed = diaryTransitSchema.safeParse(options.observedRail?.[new Date(item.start).toISOString()]);
+    if (observed.success && observed.data.legs.length && observed.data.sources.length &&
+      observed.data.confidence !== "unknown") {
+      if (item.mode === "road") return {...item, transit:observed.data};
+      if (item.mode === "train" || item.mode === "unknown") {
+        return {...item, mode:"train" as const, modeSource:"rail" as const, transit:observed.data};
+      }
+    }
+    if (item.mode !== "train" && item.mode !== "unknown") return item;
     const candidate=candidates.get(clock);
     if (!candidate?.selected || candidate.overlappingGaps.length ||
       moves.filter(move=>jstClock(move.start)===clock).length!==1) return item;

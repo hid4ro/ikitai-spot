@@ -13,6 +13,7 @@ R = 6371008.8
 MODES = {
     # 速さの範囲 km/h。motor はオートバイ（高速道路を含む）。
     "motor": {"col": 0, "oneway": True, "speed": (3.0, 130.0)},
+    "car": {"col": 2, "oneway": True, "speed": (3.0, 130.0)},
     "foot": {"col": 1, "oneway": False, "speed": (1.0, 8.0)},
 }
 RADIUS = 60.0          # 寄せる半径 m（精度があれば max(60, 精度×1.5)）
@@ -50,7 +51,9 @@ class Graph:
                     continue
                 z = np.load(f)
                 for (u, v), (la, oa, lb, ob), ln, w, ow in zip(z["uv"], z["coords"], z["length"], z["w"], z["oneway"]):
-                    wt = float(w[m["col"]])
+                    # Older tile sets have the shared motor and foot weights.
+                    column = 0 if mode == "car" and len(w) == 2 else m["col"]
+                    wt = float(w[column])
                     if wt < 0:
                         continue
                     u, v = int(u), int(v)
