@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DIARY_RAIL_SERVICES, diaryRailStations } from "./diary-rail-master";
 
 export const diaryDateSchema = z.iso.date();
 const instant = z.iso.datetime({ offset: true });
@@ -8,6 +9,60 @@ const text = z.string().max(200);
 
 export const diaryModes = ["train", "walk", "road", "bike", "unknown"] as const;
 export type DiaryMode = typeof diaryModes[number];
+
+const confidence = z.enum(["confirmed", "inferred", "unknown"]);
+const transitLeg = z.object({
+  line: text.min(1),
+  lineId: text.min(1).optional(),
+  from: text.min(1),
+  to: text.min(1),
+  via: z.array(text.min(1)).max(100),
+  confidence,
+});
+
+export type TransitLeg = z.infer<typeof transitLeg>;
+
+export function diaryTransitService(leg: TransitLeg) {
+  const candidates = DIARY_RAIL_SERVICES.filter(service =>
+    (leg.lineId === undefined || leg.lineId === service.id) && service.displayName === leg.line);
+
+  const matching = candidates.filter((service) => {
+    if (service.displayName !== leg.line || leg.from === leg.to) return false;
+    const names = new Set(diaryRailStations(service.id).map((station) => station.name));
+    return [leg.from, ...leg.via, leg.to].every((name) => names.has(name));
+  });
+  return matching.length === 1 ? matching[0] : undefined;
+}
+
+const transit = z.object({
+  legs: z.array(transitLeg).max(20),
+  confidence,
+  basis: z.enum(["words", "ledger", "calendar", "pattern", "geo-time", "none"]),
+  endpointBasis: z.object({
+    from: z.number().int().min(1).max(5),
+    to: z.number().int().min(1).max(5),
+  }).optional(),
+  sources: z.array(z.object({
+    kind: z.enum(["conversation", "transcript", "calendar", "pattern", "ledger"]),
+    at: instant,
+    ref: text.optional(),
+  })).max(100),
+  version: z.literal(1),
+}).refine((route) => {
+  const confidenceOrder = ["unknown", "inferred", "confirmed"] as const;
+  if (route.legs.length === 0) return route.confidence === "unknown" && route.basis === "none";
+  const lowest = Math.min(...route.legs.map((leg) => confidenceOrder.indexOf(leg.confidence)));
+  return route.confidence === confidenceOrder[lowest] && route.legs.every((leg) => diaryTransitService(leg));
+}, { message: "日記の路線・駅と確からしさを確認してください" });
+
+const roadRoute = z.object({
+  geometry: z.array(z.object({
+    kind: z.enum(["road", "gap"]),
+    coords: z.array(z.tuple([longitude, latitude])).min(2),
+  })),
+  basis: z.object({ road: z.number().int().nonnegative(), gap: z.number().int().nonnegative(),
+    snapped: z.number().int().nonnegative(), dropped: z.number().int().nonnegative() }),
+});
 
 const interval = { start: instant, end: instant };
 const item = z.discriminatedUnion("kind", [
@@ -28,12 +83,18 @@ const item = z.discriminatedUnion("kind", [
     modeSource: z.enum(["intercom", "estimate", "rail", "speed", "none"]),
     distanceKm: z.number().nonnegative(),
     lineName: text.optional(),
+    transit: transit.optional(),
+    roadRoute: roadRoute.optional(),
     fromMunicipality: text.optional(),
     toMunicipality: text.optional(),
     path: z.array(z.tuple([longitude, latitude])).max(1440),
   }),
   z.object({ kind: z.literal("gap"), ...interval }),
-]);
+]).refine((item) => item.kind !== "move" || item.transit === undefined || item.mode === "train", {
+  message: "路線の記録は電車の移動に追加してください",
+}).refine(item => item.kind !== "move" || !item.roadRoute || item.mode === "bike" || item.mode === "walk", {
+  message: "道路形状はバイクまたは徒歩の移動に追加してください",
+});
 
 export type DiaryItem = z.infer<typeof item>;
 export type DiaryMove = Extract<DiaryItem, { kind: "move" }>;

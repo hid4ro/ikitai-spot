@@ -13,6 +13,15 @@ const ride: DiaryMove = {
   distanceKm: 12, mode: "bike", modeSource: "estimate", path: [[139, 35], [139.1, 35.1]],
 };
 
+const train: DiaryMove = {
+  ...ride, start: "2026-01-10T00:00:00Z", end: "2026-01-10T00:20:00Z",
+  mode: "train", modeSource: "rail", transit: {
+    legs: [{ line: "京王線", lineId: "keio", from: "府中", to: "調布", via: [], confidence: "confirmed" }],
+    confidence: "confirmed", basis: "ledger", sources: [{ kind: "ledger", at: "2026-01-10T00:10:00Z" }],
+    version: 1,
+  },
+};
+
 test("the day is upserted and a Markdown-only retry preserves transport data", async () => {
   const client = createClient({ url: ":memory:" });
   try {
@@ -25,17 +34,17 @@ test("the day is upserted and a Markdown-only retry preserves transport data", a
     await Actions.saveDiary.handler(ctx, Actions.saveDiary.request.parse(diary));
     expect((await Actions.getDiary.handler(ctx, { date: diary.date })).entry?.items).toEqual([]);
 
-    const enriched = Actions.saveDiary.request.parse({ ...diary, items: [ride] });
+    const enriched = Actions.saveDiary.request.parse({ ...diary, items: [ride, train] });
     await Promise.all([Actions.saveDiary.handler(ctx, enriched), Actions.saveDiary.handler(ctx, enriched)]);
     const revised = { ...diary, markdown: diary.markdown + "\n- 帰宅" };
     await Actions.saveDiary.handler(ctx, revised);
     expect((await Actions.getDiary.handler(ctx, { date: diary.date })).entry).toMatchObject({
-      ...revised, items: [ride],
+      ...revised, items: [ride, train],
     });
     await Actions.saveDiary.handler(ctx, { date: "2026-01-11", status: "failed", markdown: "" });
     expect(await Actions.listDiaryDays.handler(ctx, {})).toEqual({ days: [
       { date: "2026-01-11", status: "failed", modeMinutes: {} },
-      { date: diary.date, status: "ok", modeMinutes: { bike: 20 } },
+      { date: diary.date, status: "ok", modeMinutes: { bike: 20, train: 20 } },
     ] });
     expect(await Actions.listDiaryDays.handler(ctx, { through: "2026-02-10" })).toEqual({ days: [] });
   } finally {

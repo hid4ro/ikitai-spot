@@ -22,6 +22,7 @@ parse_fixes.py が出した fixes.jsonl と台帳（seen_*）から、AI文面�
 import argparse
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -30,6 +31,7 @@ from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
+from diary_routes import enrich
 from transport import classify, load_railways, load_ride_hint
 
 JST = timezone(timedelta(hours=9))
@@ -178,7 +180,7 @@ def load_ledger(day):
     return out
 
 
-def build(day_str, now, *, day_data=None, railways=None, ride_hint=None, dt01_connected=None):
+def build(day_str, now, *, day_data=None, railways=None, ride_hint=None, dt01_connected=None, route_tracks=None):
     day = date.fromisoformat(day_str)
     win_start = datetime.combine(day, time(4, 0), JST)
     win_end = win_start + timedelta(days=1)
@@ -312,6 +314,9 @@ def build(day_str, now, *, day_data=None, railways=None, ride_hint=None, dt01_co
                     if line_name:
                         movement["lineName"] = line_name[:100]
                     items_for_space.append(movement)
+                    if route_tracks is not None:
+                        by_time = {f["ts"].timestamp(): (f["lat"], f["lng"], f.get("acc_m")) for f in fs}
+                        route_tracks[interval["start"]] = [(stamp, *by_time[stamp]) for stamp in sorted(by_time)]
                 lines.append("- " + fmt_t(t0) + "〜" + fmt_t(t1) + " 移動: " + from_addr +
                              " → " + to_addr + "（約" + format(dist_km, ".1f") + "km、" + fmt_dur(dur) + "）")
         lines.append("")
@@ -402,12 +407,15 @@ def main():
         print(f"バイク走行の手掛かりを読み込めませんでした: {error}", file=sys.stderr)
 
     payload = {}
-    text = build(day_str, now, day_data=payload, railways=railways, ride_hint=ride_hint)
+    tracks = {}
+    text = build(day_str, now, day_data=payload, railways=railways, ride_hint=ride_hint, route_tracks=tracks)
     out = DIARY_DIR / (day_str + ".md")
     write_atomic(out, text)
     print("wrote " + str(out))
 
     payload["markdown"] = text
+    tiles = Path(os.environ.get("DIARY_ROAD_TILES", str(DIARY_DIR / "data" / "road-tiles")))
+    payload = enrich(payload, INPUTS_DIR, tiles, tracks)
     sidecar = FIXES.with_name(day_str + ".json")
     write_atomic(sidecar, json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n")
     print("wrote " + str(sidecar))

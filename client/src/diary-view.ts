@@ -74,7 +74,9 @@ export function diaryItems(entry: DiaryEntry): DiaryItem[] {
       return base + (hours + (value.startsWith("翌") || hours < 4 ? 24 : 0)) * 3_600_000 + minutes * 60_000;
     };
     const start = new Date(time(from)).toISOString();
-    const end = new Date(Math.max(time(to), time(from))).toISOString();
+    const endMs = time(to);
+    const nextBoundary = to === "04:00" && endMs < time(from) ? endMs + 86_400_000 : endMs;
+    const end = new Date(Math.max(nextBoundary, time(from))).toISOString();
     if (label.startsWith("記録なし")) {
       result.push({ kind: "gap", start, end });
     } else if (/^移動[:：]/.test(label)) {

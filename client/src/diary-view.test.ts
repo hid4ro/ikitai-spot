@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { diaryEntrySchema, type DiaryItem } from "../../shared/diary";
+import { diaryEntrySchema, saveDiarySchema, type DiaryItem, type DiaryMove } from "../../shared/diary";
 import { diaryFeatures } from "./diary-map";
 import { diaryItems, diaryTime, touringSummary } from "./diary-view";
 import { variantPaintOps } from "./map-variant";
@@ -9,7 +9,7 @@ const stay = (start: string, end: string, place: string): DiaryItem => ({
   kind: "stay", start: jst(start), end: jst(end), address: place,
   place, municipality: place, isHome: false, lat: 35, lng: 139,
 });
-const ride = (start: string, end: string, from: string, to: string, distanceKm: number, reverse = false): DiaryItem => ({
+const ride = (start: string, end: string, from: string, to: string, distanceKm: number, reverse = false): DiaryMove => ({
   kind: "move", start: jst(start), end: jst(end), mode: "bike", modeSource: "estimate",
   distanceKm, fromMunicipality: from, toMunicipality: to,
   path: reverse ? [[139.2, 35], [139.1, 35], [139, 35]] : [[139, 35], [139.1, 35], [139.2, 35]],
@@ -30,7 +30,7 @@ test("touring totals use the bike segments and the stays between them", () => {
   });
   expect(touringSummary(items.filter((item) => item.kind !== "move" || item.mode !== "bike"))).toBeNull();
   const lines = diaryFeatures(items).features.filter((feature) => feature.geometry.type === "LineString");
-  expect(lines.map(({ properties }) => properties.returning)).toEqual([false, false, true, true]);
+  expect(lines.map(({ properties }) => properties.confidence)).toEqual(["unknown"]);
   expect(diaryTime("2026-01-11T01:40:00+09:00", "2026-01-10")).toBe("翌1:40");
 });
 
@@ -42,17 +42,79 @@ test("diary layer switching hides and restores the other overlays", () => {
   expect(visibility("municipalities")).toBe("visible");
 });
 
-for (const day of ["2026-11-27", "2026-12-04"]) {
-  test("the Markdown-only sample preserves timeline order on " + day, async () => {
-    const sample = new URL("../../docs/diary/samples/" + day + ".md", import.meta.url);
-    const markdown = await Bun.file(sample).text();
-    const entry = diaryEntrySchema.parse({ date: day, generatedAt: null, status: "ok", coverage: null, markdown, digest: null, firsts: [], items: [] });
-    const expected = markdown.split(/^## 時系列$/m)[1]?.split(/^## /m)[0]?.split("\n")
-      .filter((line) => /^- /.test(line))
-      .map((line) => line.includes("記録なし") ? "gap" : /移動[:：]/.test(line) ? "move" : "stay");
-    const items = diaryItems(entry);
-    expect(items.map((item) => item.kind)).toEqual(expected ?? []);
-    expect(items.every((item) => item.kind !== "stay" || !item.place.includes("端末の返した住所欄は"))).toBe(true);
-    expect(entry.markdown).toBe(markdown);
-  });
-}
+test("a Markdown-only diary preserves its timeline and hides address annotations", () => {
+  const date = "2026-01-10";
+  const markdown = [
+    "# 自動日記 " + date,
+    "## 時系列",
+    "- 04:00〜05:00 架空市みどり町。端末の返した住所欄は座標と一致するため採用に滞在",
+    "- 05:00〜05:30 移動: 架空市みどり町 → ひかり町（約2.5km、30分）",
+    "- 05:30〜06:00 記録なし（位置が取得できなかった時間帯）",
+    "- 翌01:40〜翌02:00 ひかり町に滞在",
+    "## 台帳の記録",
+  ].join("\n");
+  const entry = diaryEntrySchema.parse({ date, generatedAt: null, status: "ok",
+    coverage: null, markdown, digest: null, firsts: [], items: [] });
+  const items = diaryItems(entry);
+  expect(items.map((item) => item.kind)).toEqual(["stay", "move", "gap", "stay"]);
+  expect(items[0]).toMatchObject({ place: "架空市みどり町" });
+  expect(items[3]?.start).toBe("2026-01-10T16:40:00.000Z");
+  expect(entry.markdown).toBe(markdown);
+});
+
+test("confirmed and inferred rail use the same presentation, with a reverse offset", () => {
+  const outward = {
+    ...ride("08:00", "09:00", "", "", 19),
+    kind: "move" as const, mode: "train" as const, modeSource: "rail" as const,
+    transit: {
+      legs: [{ line: "京王線", lineId: "keio", from: "新宿", to: "府中",
+        via: ["調布"], confidence: "confirmed" as const }],
+      confidence: "confirmed" as const, basis: "ledger" as const, version: 1 as const,
+      sources: [{ kind: "ledger" as const, at: jst("08:00") }],
+    },
+  };
+  const back = { ...outward, start: jst("11:00"), end: jst("12:00"),
+    transit: { ...outward.transit, confidence: "inferred" as const, basis: "geo-time" as const,
+      sources: [], legs: [{ ...outward.transit.legs[0]!, from: "府中", to: "新宿", confidence: "inferred" as const }] } };
+  const day = { date: "2026-01-10", status: "ok", markdown: "fixture", items: [outward, back] };
+  expect(saveDiarySchema.safeParse(day).success).toBe(true);
+  expect(JSON.stringify(saveDiarySchema.parse(day))).toContain('"confidence":"inferred"');
+  const parsed = saveDiarySchema.parse({ ...day, items: [{
+    ...outward, transit: { ...outward.transit, sources: [{
+      ...outward.transit.sources[0]!, excerpt: "private fixture",
+    }] },
+  }] });
+  expect(JSON.stringify(parsed)).not.toContain("private fixture");
+  const forged = { ...outward, transit: { ...outward.transit, legs: [
+    { ...outward.transit.legs[0]!, to: "マスターにない駅" },
+  ] } };
+  expect(saveDiarySchema.safeParse({ ...day, items: [forged] }).success).toBe(false);
+  const lines = diaryFeatures([outward, back]).features.filter((feature) => feature.geometry.type === "LineString");
+  expect(lines.some((line) => line.properties.confidence === "routed" && !line.properties.returning && line.geometry.coordinates.length > 2)).toBe(true);
+  expect(lines.some((line) => line.properties.confidence === "routed" && line.properties.returning)).toBe(true);
+  const unknown = diaryFeatures([{ ...outward, transit: undefined }]).features[0];
+  expect(unknown?.properties.confidence).toBe("unknown");
+  const connector = unknown?.geometry.coordinates;
+  expect(connector).toHaveLength(17);
+  expect(connector?.[0]).toEqual(outward.path[0]);
+  expect(connector?.at(-1)).toEqual(outward.path.at(-1));
+  expect((connector?.[8] as [number, number] | undefined)?.[1]).not.toBe(outward.path[0]?.[1]);
+  expect(diaryFeatures([outward, { kind: "gap", start: jst("08:10"), end: jst("08:20") }]).features).toEqual([]);
+});
+
+test("diary-only station additions retain route order and validate against the diary schema", async () => {
+  const {diaryRailStations}=await import("../../shared/diary-rail-master");
+  const {serviceOrderedStations}=await import("../../shared/service-master");
+  expect(diaryRailStations("yamanote").map(s=>s.name).slice(0,9))
+    .toEqual(["品川","大崎","五反田","目黒","恵比寿","渋谷","原宿","新宿","池袋"]);
+  expect(diaryRailStations("rinkai").map(s=>s.name)).toContain("東京テレポート");
+  expect(diaryRailStations("diary-keikyu-main").map(s=>s.name))
+    .toEqual(["品川","北品川","新馬場","青物横丁"]);
+  expect(serviceOrderedStations("yamanote").some(s=>s.name==="原宿")).toBe(false);
+  expect(saveDiarySchema.safeParse({date:"2026-01-10",markdown:"fixture",items:[
+    {...ride("08:00","08:20","","",2),mode:"train",transit:{
+      version:1,confidence:"inferred",basis:"geo-time",sources:[],
+      legs:[{line:"京急本線",lineId:"diary-keikyu-main",from:"品川",to:"新馬場",via:["北品川"],confidence:"inferred"}],
+    }},
+  ]}).success).toBe(true);
+});
