@@ -105,7 +105,6 @@ import {
 } from "./line-totals";
 import {
   firstLineByOperator,
-  nearestRiddenLine,
   lineGeometryBounds,
   groupLinesByOperator,
   operatorOfLine,
@@ -147,10 +146,7 @@ import {
 } from "./tap-guard";
 import {
   autoFitGate,
-  autoFitMayApply,
-  autoFitMayPublishLocation,
   consumeRecordRetakeCameraRequest,
-  createAutoFitRuns,
   createAutoFitShots,
   createSharedLocationPublisher,
   focusCameraPlan,
@@ -187,18 +183,26 @@ function visibleMapWidth(canvas: HTMLElement): number {
   return canvas.clientWidth - mapPanelWidthPx(canvas);
 }
 
-function stageCameraPadding(canvas: HTMLElement) {
+function stageCameraPadding(canvas: HTMLElement, variant: RecordMapVariant) {
   const stage = canvas.closest<HTMLElement>(".map-stage");
-  const height = canvas.clientHeight;
-  if (window.matchMedia("(min-width: 900px)").matches) {
-    return { top: 16, bottom: 16, left: 16, right: mapPanelWidthPx(canvas) + 16 };
-  }
-  const band = stage?.querySelector(".map-stage-here, .diary-map-status");
-  const bandBottom = band ? band.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top : 16;
-  const available = Math.max(0, height - 160);
-  const top = Math.min(available, Math.max(16, bandBottom));
-  const bottom = Math.min(mapSheetHeightPx(stage), available - top);
-  return { top, bottom, left: 16, right: 16 };
+  const isDesktop = window.matchMedia("(min-width: 900px)").matches;
+  const band = stage?.querySelector(".map-stage-here, .diary-map-status")?.getBoundingClientRect();
+  const bandBottom = band ? band.bottom - canvas.getBoundingClientRect().top : 16;
+  const needsBandClearance = variant === "spots" || variant === "diary";
+  const topWithBand = needsBandClearance && band
+    ? Math.max(16 + band.height, bandBottom) + 8
+    : isDesktop ? 16 : Math.max(16, bandBottom);
+  const available = Math.max(0, canvas.clientHeight - 160);
+  const top = Math.min(available, topWithBand);
+  const bottom = Math.min(isDesktop ? 16 : mapSheetHeightPx(stage), available - top);
+  return { top, bottom, left: 16, right: mapPanelWidthPx(canvas) + 16 };
+}
+
+function syncStageCameraPadding(map: MapLibreLike, canvas: HTMLElement, variant: RecordMapVariant) {
+  const padding = stageCameraPadding(canvas, variant);
+  const current = map.getPadding?.();
+  if (!current || current.top !== padding.top || current.right !== padding.right ||
+      current.bottom !== padding.bottom || current.left !== padding.left) map.setPadding?.(padding);
 }
 
 function pointBounds(points: readonly { lng: number; lat: number }[]) {
@@ -3014,6 +3018,26 @@ const drawableRailLines: LineGeometryMap = Object.fromEntries(
   }),
 );
 
+function riddenSectionCoordinates(coverage: LineCoverage, rows: readonly RiddenLine[]): number[][] {
+  const tracks = drawableRailGeometry({
+    type: "MultiLineString",
+    coordinates: [...coverage.perServiceLegs.values()].flatMap(({ unknown, legs }) =>
+      unknown ? [] : legs.map(({ coords }) => [...coords])),
+  });
+  const coordinates = tracks.type === "MultiLineString" ? tracks.coordinates.flat() : tracks.coordinates;
+  // Include recorded station endpoints even if part of a known section
+  // is missing from the bundled track shape.
+  for (const row of rows) {
+    const ids = [row.fromStationId, row.toStationId,
+      ...row.sections.flatMap((section) => [section.fromStationId, section.toStationId])];
+    for (const id of ids) {
+      const station = id ? stationRefById(id) : undefined;
+      if (station?.lng != null && station.lat != null) coordinates.push([station.lng, station.lat]);
+    }
+  }
+  return coordinates;
+}
+
 function VisitedMapSection({
   active,
   variant,
@@ -3793,8 +3817,6 @@ function VisitedMapSection({
   const [cameraLayout, setCameraLayout] = useState<{ map: MapLibreLike; level: number; variant: RecordMapVariant } | null>(null);
   const cameraReady = basemapReady && cameraLayout !== null &&
     cameraLayout.map === liveMapRef.current && cameraLayout.level === sheetLevel && cameraLayout.variant === variant;
-  const cameraReadyRef = useRef(cameraReady);
-  cameraReadyRef.current = cameraReady;
   useEffect(() => {
     const map = liveMapRef.current;
     const canvas = mapContainerRef.current;
@@ -3805,10 +3827,7 @@ function VisitedMapSection({
       frame = requestAnimationFrame(() => {
         if (!canvas.clientWidth || !canvas.clientHeight || liveMapRef.current !== map) return;
         map.resize();
-        const padding = stageCameraPadding(canvas);
-        const current = map.getPadding?.();
-        if (!current || current.top !== padding.top || current.right !== padding.right ||
-            current.bottom !== padding.bottom || current.left !== padding.left) map.setPadding?.(padding);
+        syncStageCameraPadding(map, canvas, variant);
         setCameraLayout((previous) => previous?.map === map && previous.level === sheetLevel && previous.variant === variant
           ? previous : { map, level: sheetLevel, variant });
       });
@@ -3834,366 +3853,35 @@ function VisitedMapSection({
      automatically when the map and the ledger are ready (unless the
      reader has already picked a municipality), and again whenever
      the 「今いる市区町村に合わせる」 button is pressed. */
-  /* fitBounds padding for this section's framing moves: in
-     fullscreen the fitted frame must end above the bottom tab
-     bar, which floats over the map's lower edge (v89 review
-     round 1, finding 6). The flag is read through a ref and
-     the bar height from the live DOM, both at the moment the
-     fit is applied to the camera: every caller runs inside a
-     live-map callback, which can land long after the closure
-     was created — a location read that resolves after the
-     reader toggled fullscreen mid-flight must frame with the
-     CURRENT state, not the state at request time (v89 review
-     round 2, finding 4). */
-  const frameCurrentMunicipality = async (
-    manual: boolean,
-    onApplied?: () => void,
-    mayApply?: () => boolean,
-    publish?: (loc: {
-      lat: number;
-      lng: number;
-      label: string;
-      capturedAtMs: number;
-    }) => boolean,
-  ): Promise<boolean> => {
-    if (manual) setLocBusy(true);
+  const frameCurrentMunicipality = async () => {
+    setLocBusy(true);
     const loc = await resolveCurrentLocation();
-    if (manual) setLocBusy(false);
-    if (!loc) {
-      return false;
-    }
-    /* Publishing this read into the shared location (review
-       rounds 4–6): a superseded auto-fit run discards its
-       read BEFORE the shared location is rewritten — its
-       camera fit is refused by mayApply further down, but
-       the writes used to run first, and the スポット tab
-       plots its marker — and recomputes its nearest spot
-       and frame — from this shared location, so a stale
-       read landing after a newer one dragged the スポット
-       map back to the old position. The publish callback
-       the auto-fit effect passes composes the run-currency
-       check (round 4) with the single shared publisher
-       (round 6, P2-1), which compares the read's capture
-       time against the position already adopted and records
-       the adopted time in the same step — a run held across
-       a tab switch is still current for its own tab, so
-       currency alone would let its older coordinates rewind
-       the shared location (round 5). Manual calls pass no
-       publish callback and go through the same publisher
-       directly, so a manual frame that resolved a stored
-       position older than the adopted one cannot rewind it
-       either.
-       A refused publish no longer stops the framing here
-       (round 6, P2-2): the run still owns its initial fit
-       while it is valid, so the fit continues on the
-       position already adopted instead of leaving the tab
-       with no initial frame — returning early also skipped
-       the visited-bounds fallback. When nothing is adopted
-       yet the run was superseded and the newer run owns the
-       framing, so there is nothing to frame on and the run
-       still reports located. The camera guard below still
-       decides whether the fit may actually land. */
-    const published = publish ? publish(loc) : publishSharedLocation(loc);
-    const frameLoc = resolveFrameLocation(
-      loc,
-      published,
-      currentLocRef.current,
-    );
-    if (!frameLoc) return true;
-    const hit = findMunicipalityAt(
-      frameLoc.lat,
-      frameLoc.lng,
-      municipalitiesRef.current,
-    );
-    const reduceMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    setLocBusy(false);
+    if (!loc) return;
+    const frameLoc = resolveFrameLocation(loc, publishSharedLocation(loc), currentLocRef.current);
+    if (!frameLoc) return;
+    const hit = findMunicipalityAt(frameLoc.lat, frameLoc.lng, municipalitiesRef.current);
     withLiveMapRef.current((map) => {
-      /* Awaiting the location read can outlive the tab: if the
-         reader has moved to the スポット tab meanwhile, the
-         record framing must not yank its camera (review round 1,
-         finding 6). The marker is redrawn by the spots framing
-         effect there. */
-      if (variantRef.current === "spots" || variantRef.current === "diary") return;
-      /* The read can also outlive the run that started it: the
-         reader picked this tab's focus meanwhile, or a newer
-         run of this tab superseded this one. The auto-fit
-         caller passes mayApply to refuse exactly those late
-         landings (review round 3, finding 1); manual calls
-         pass none and always frame. */
-      if (mayApply && !mayApply()) return;
       try {
         stopCamera(map);
         ensureFocusListenersRef.current(map);
         drawCurrentLocationMarker(map, frameLoc.lat, frameLoc.lng, false);
-        const bounds = hit ? geometryBounds(hit.geometry) : null;
-        if (bounds) {
-          fitMapCamera(map, bounds, {
-            maxZoom: 15,
-            duration: reduceMotion ? 0 : 600,
-          });
-        } else {
-          fitMapCamera(map,
-            [
-              [frameLoc.lng - 0.04, frameLoc.lat - 0.03],
-              [frameLoc.lng + 0.04, frameLoc.lat + 0.03],
-            ],
-            { maxZoom: 15, duration: reduceMotion ? 0 : 600 },
-          );
-        }
-        /* The fit landed on the camera (the tab guard above
-           passed): the auto-fit caller spends its one shot
-           here, never at request time (v89 review round 2,
-           finding 1). */
-        onApplied?.();
-      } catch {
-        /* framing is best-effort; a failure leaves the current view */
-      }
-    });
-    return true;
-  };
-  /* Fit the camera to every visited municipality the reader can
-     place (review round 1, finding 4): entering a record tab
-     with no Pixel position must still restore the record tabs'
-     initial camera instead of leaving the スポット tab's view.
-     Falls back to the whole-country camera when nothing is
-     placeable. */
-  const frameVisitedBounds = (
-    onApplied?: () => void,
-    mayApply?: () => boolean,
-  ) => {
-    withLiveMapRef.current((map) => {
-      if (variantRef.current === "spots" || variantRef.current === "diary") return;
-      /* The fallback belongs to the run that started it: when
-         that run's tab is no longer showing — the reader moved
-         市区町村 → 路線 and the 路線 fit already landed — or a
-         newer run superseded it, or the tab's focus was
-         picked, this fit must not fire on the tab now showing
-         (review round 3, finding 2). */
-      if (mayApply && !mayApply()) return;
-      try {
-        stopCamera(map);
-        let minLng = Infinity;
-        let minLat = Infinity;
-        let maxLng = -Infinity;
-        let maxLat = -Infinity;
-        for (const m of municipalitiesRef.current) {
-          const point = representativePoint(m);
-          if (!point) continue;
-          if (point.lng < minLng) minLng = point.lng;
-          if (point.lat < minLat) minLat = point.lat;
-          if (point.lng > maxLng) maxLng = point.lng;
-          if (point.lat > maxLat) maxLat = point.lat;
-        }
-        const reduceMotion =
-          typeof window !== "undefined" &&
-          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        if (Number.isFinite(minLng)) {
-          if (minLng === maxLng && minLat === maxLat) {
-            minLng -= 0.04;
-            maxLng += 0.04;
-            minLat -= 0.03;
-            maxLat += 0.03;
-          }
-          fitMapCamera(map,
-            [
-              [minLng, minLat],
-              [maxLng, maxLat],
-            ],
-            { maxZoom: 15, duration: reduceMotion ? 0 : 600 },
-          );
-        } else {
-          resetSpotsCamera(map);
-        }
-        /* The fallback fit landed: same spend-on-apply rule
-           as the primary framing (v89 review round 2,
-           finding 1). */
-        onApplied?.();
-      } catch {
-        /* framing is best-effort; a failure leaves the current view */
-      }
-    });
-  };
-  const frameVisitedBoundsRef = useRef(frameVisitedBounds);
-  frameVisitedBoundsRef.current = frameVisitedBounds;
-  /* The 路線 tab's default framing (subtask 1483): fit the camera
-     to the recorded section of the line nearest the current
-     location when that section is known. With no recorded line to place (no rides, or none
-     resolving to a geometry), a small box around the location
-     itself is fitted instead — the same box the municipality
-     framing uses when no boundary contains the position. Returns
-     whether a location was found at all, so the caller can fall
-     back to the visited bounds when there is none. Runs only
-     while the 路線 tab is showing: a location read that outlives
-     a tab switch must not yank the new tab's camera. */
-  const frameNearestRiddenLine = async (
-    onApplied?: () => void,
-    mayApply?: () => boolean,
-    publish?: (loc: {
-      lat: number;
-      lng: number;
-      label: string;
-      capturedAtMs: number;
-    }) => boolean,
-  ): Promise<boolean> => {
-    const loc = await resolveCurrentLocation();
-    const frameLoc = loc
-      ? resolveFrameLocation(loc, publish ? publish(loc) : publishSharedLocation(loc), currentLocRef.current)
-      : currentLocRef.current;
-    const rows = riddenRowsRef.current;
-    const nearest = frameLoc
-      ? nearestRiddenLine(frameLoc, rows, drawableRailLines, LINE_KEY_BY_NAME)
-      : null;
-    const painted = lineCoverageRef.current.perServiceLegs;
-    const riddenBounds = (row: RiddenLine) => {
-      const service = usableRiddenService(row);
-      const record = service && painted.get(service.id);
-      const geometry = drawableRailGeometry({
-        type: "MultiLineString",
-        coordinates: record && !record.unknown ? record.legs.map((leg) => [...leg.coords]) : [],
-      });
-      const endpoints = [row.fromStationId, row.toStationId,
-        ...row.sections.flatMap((section) => [section.fromStationId, section.toStationId]),
-      ].flatMap((id) => {
-        const station = id ? stationRefById(id) : undefined;
-        return station?.lng != null && station.lat != null ? [[station.lng, station.lat]] : [];
-      });
-      return lineGeometryBounds({
-        type: "MultiLineString",
-        coordinates: [
-          ...(geometry.type === "MultiLineString" ? geometry.coordinates : [geometry.coordinates]),
-          endpoints,
-        ],
-      });
-    };
-    // Without a fresh Pixel reading, use the first recorded route we can
-    // actually place. Known ridden sections take precedence over full lines.
-    const routeBounds = (nearest && riddenBounds(nearest.row)) ??
-      rows.map(riddenBounds).find((bounds) => bounds !== null) ?? nearest?.bounds;
-    if (!routeBounds && !frameLoc) return false;
-    const reduceMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    withLiveMapRef.current((map) => {
-      if (variantRef.current !== "lines") return;
-      /* Same late-landing refusal as the municipality
-         framing: a pick made while the read was out, or a
-         newer 路線 run from a tab round trip, retires this
-         run before it can move the camera (review round 3,
-         finding 1). */
-      if (mayApply && !mayApply()) return;
-      try {
-        stopCamera(map);
-        ensureFocusListenersRef.current(map);
-        if (frameLoc) drawCurrentLocationMarker(map, frameLoc.lat, frameLoc.lng, false);
-        const bounds: [[number, number], [number, number]] | null = routeBounds ?? (frameLoc && [
+        const bounds: [[number, number], [number, number]] = (hit && geometryBounds(hit.geometry)) ?? [
           [frameLoc.lng - 0.04, frameLoc.lat - 0.03],
           [frameLoc.lng + 0.04, frameLoc.lat + 0.03],
-        ]);
-        if (!bounds) return;
-        let [[minLng, minLat], [maxLng, maxLat]] = bounds;
-        if (minLng === maxLng && minLat === maxLat) {
-          minLng -= 0.04;
-          maxLng += 0.04;
-          minLat -= 0.03;
-          maxLat += 0.03;
-        }
-        fitMapCamera(map,
-          [
-            [minLng, minLat],
-            [maxLng, maxLat],
-          ],
-          { maxZoom: 15, duration: reduceMotion ? 0 : 600 },
-        );
-        /* The fit landed on the camera (the lines tab guard
-           above passed): the auto-fit caller spends its one
-           shot here. A run the guard dropped — the reader
-           left for 市区町村 while the location read was out —
-           never reaches this line, so its shot survives for
-           the return visit (v89 review round 2, finding 1). */
-        onApplied?.();
+        ];
+        fitMapCamera(map, bounds, { maxZoom: 15 });
       } catch {
-        /* framing is best-effort; a failure leaves the current view */
+        /* A failed camera update leaves the current view in place. */
       }
-    });
-    return true;
+    }, { when: () => variantRef.current === "municipalities" });
   };
-  /* The record tabs' one-shot default framing: the 路線 tab fits
-     the recorded line nearest the current location (subtask
-     1483), the 市区町村 tab fits the municipality the reader is
-     in. Returns whether a location was found at all. onApplied
-     is forwarded to whichever framing runs: it fires from
-     inside the live-map callback, once the fit has actually
-     been issued to the camera (v89 review round 2, finding 1).
-     mayApply is forwarded the same way: the framing consults
-     it inside that callback, at the moment the fit would be
-     issued, and drops the fit when the run is no longer valid
-     (v89 review round 3, findings 1–2). publish is consulted
-     earlier, the moment the location read lands: it is the
-     auto-fit effect's composition of the run-currency check
-     (a superseded run discards its read before it can
-     rewrite the shared location the スポット tab plots
-     from, round 4) and the single shared publisher (a held
-     read whose capture is older than the position already
-     adopted is refused the same way, rounds 5–6). A refused
-     publish does not stop the framing: the fit continues on
-     the adopted position while the run is still valid
-     (round 6, P2-2). */
-  const frameRecordDefault = (
-    onApplied?: () => void,
-    mayApply?: () => boolean,
-    publish?: (loc: {
-      lat: number;
-      lng: number;
-      label: string;
-      capturedAtMs: number;
-    }) => boolean,
-  ): Promise<boolean> => {
-    if (variantRef.current === "lines")
-      return frameNearestRiddenLine(onApplied, mayApply, publish);
-    return frameCurrentMunicipality(false, onApplied, mayApply, publish);
-  };
-  const frameRecordDefaultRef = useRef(frameRecordDefault);
-  frameRecordDefaultRef.current = frameRecordDefault;
-  /* One-shot default framing state, one shot PER record tab
-     (map-framing.ts): the tabs' initializations are independent
-     (v89 review round 1, finding 1) — consuming 市区町村's shot
-     must not spend 路線's, or 路線 would open on whatever
-     camera 市区町村 left behind. */
+
   const autoFitShotsRef = useRef(createAutoFitShots());
-  /* Run tokens for the same framing (map-framing.ts): each
-     run the effect starts takes the tab's next token, which
-     supersedes the tab's earlier runs — a 路線 run started
-     before a 市区町村 round trip can no longer land after
-     the run the return visit started (v89 review round 3,
-     finding 1). */
-  const autoFitRunsRef = useRef(createAutoFitRuns());
-  /* The shared location's publisher lives next to the
-     spotLoc state above (v89 review round 6, P2-1): every
-     adoption route funnels through publishSharedLocation,
-     so the framing reads are no longer the only writers
-     that move the freshness bar. */
   useEffect(() => {
-    /* The スポット tab owns the camera while it is showing
-       (unification, subtask 1460): its framing effect fits
-       location + nearest, so the record auto-fit stays pending
-       — without consuming its one shot — until a record tab is
-       entered. This effect is the ONE entry point for the
-       record tabs' initial framing (v89 review round 1,
-       finding 3): it waits for the map AND for both ledgers
-       before framing starts, so a slow ridden-lines ledger
-       can no longer let an empty-ledger framing win the race
-       through a side path. The variant-change effect below
-       therefore does no framing of its own — when the map is
-       not ready yet this effect simply stays pending and runs
-       when mapReady rises. Whether the shot may run, must
-       wait, or is spent without framing is autoFitGate's call
-       (map-framing.ts): it reads THIS tab's own picked focus
-       only, so a municipality picked on the 市区町村 tab no
-       longer spends — or suppresses — the 路線 tab's first
-       fit (v89 review round 2, finding 1). */
-    if (!ledgerTab || !cameraReady) return;
-    if (autoFitShotsRef.current.used(variant)) return;
+    if (!cameraReady || (variant !== "municipalities" && variant !== "lines")) return;
+    const map = liveMapRef.current;
+    if (!map || autoFitShotsRef.current.used(variant)) return;
     const gate = autoFitGate(variant, {
       mapFailed,
       mapReady: cameraReady,
@@ -4201,12 +3889,7 @@ function VisitedMapSection({
       riddenPending: riddenQuery.isPending,
       focusPicked: {
         municipalities: focusedIdRef.current !== null,
-        /* A picked unridden line counts as a picked focus too
-           (subtask 1623): an entry auto-fit must not overwrite
-           its fit, the same as a ridden line's. */
-        lines:
-          focusedLineIdRef.current !== null ||
-          focusedUnriddenLineKeyRef.current !== null,
+        lines: focusedLineIdRef.current !== null || focusedUnriddenLineKeyRef.current !== null,
       },
     });
     if (gate === "wait") return;
@@ -4214,88 +3897,22 @@ function VisitedMapSection({
       autoFitShotsRef.current.consume(variant);
       return;
     }
-    /* The shot is spent only when a fit actually lands on the
-       camera: spendShot rides into the framing functions and
-       fires from inside their live-map callbacks, past their
-       tab guards. A run the reader's tab switch drops on the
-       way — the 路線 location read landing after a move to
-       市区町村 — spends nothing, so the shot is still there
-       when the reader comes back and this effect frames the
-       tab then (v89 review round 2, finding 1). */
-    const shotTab = variant;
-    const spendShot = () => autoFitShotsRef.current.consume(shotTab);
-    /* This run's token and its apply-time validity (v89
-       review round 3, findings 1–2): the framing functions
-       consult mayApply inside their live-map callbacks, at
-       the moment the fit would be issued, and the fallback
-       below consults it before firing at all. The run may
-       apply only while its own tab is still showing, it is
-       still that tab's latest run, and the tab's own focus
-       is unpicked — a pick made while the location read was
-       out, a newer run from a tab round trip, or a move to
-       the other record tab each retire the run, and a run
-       retired without applying spends nothing, so the shot
-       survives for the next visit as before. */
-    const runToken = autoFitRunsRef.current.begin(shotTab);
-    const mayApply = () =>
-      autoFitMayApply({
-        tabShowing: cameraReadyRef.current && variantRef.current === shotTab,
-        runCurrent: autoFitRunsRef.current.isCurrent(shotTab, runToken),
-        focusPicked:
-          shotTab === "lines"
-            ? focusedLineIdRef.current !== null ||
-              focusedUnriddenLineKeyRef.current !== null
-            : focusedIdRef.current !== null,
-      });
-    /* The same run token gates the read's publication into
-       the shared location (v89 review round 4), composed
-       with the single shared publisher (rounds 5–6): the
-       framing functions consult publish the moment their
-       location read lands, before the shared writes, so a
-       run this round trip superseded discards its stale
-       coordinates instead of dragging the スポット tab's
-       marker and framing back to the old position — and so
-       does a run held across a tab switch whose capture is
-       older than the position already adopted (its own
-       tab's token still names it current, so currency alone
-       would admit it). Currency plus freshness are the only
-       conditions: a still-current run's read is the freshest
-       position even when its camera fit may not apply. */
-    const publish = (loc: {
-      lat: number;
-      lng: number;
-      label: string;
-      capturedAtMs: number;
-    }): boolean => {
-      if (
-        !autoFitMayPublishLocation({
-          runCurrent: autoFitRunsRef.current.isCurrent(shotTab, runToken),
-        })
-      )
-        return false;
-      return publishSharedLocation(loc);
+    const municipalityBounds = () =>
+      municipalitiesRef.current.flatMap((municipality) => boundsForMunicipality(municipality) ?? []);
+    const coordinates = variant === "lines"
+      ? riddenSectionCoordinates(lineCoverageRef.current, riddenRowsRef.current)
+      : municipalityBounds();
+    const geometry: GeoJsonLineGeometry = {
+      type: "MultiLineString",
+      coordinates: [coordinates.length ? coordinates : municipalityBounds()],
     };
-    void frameRecordDefaultRef.current(
-      spendShot,
-      mayApply,
-      publish,
-    ).then((located) => {
-      /* No Pixel position: the record tabs' initial camera is the
-         visited municipalities' bounds, not the スポット tab's
-         view left behind (review round 1, finding 4). The
-         fallback is this run's second half, so it stands or
-         falls with the run: when the reader has moved to the
-         other record tab — whose own fit may already have
-         landed — or this tab's focus was picked meanwhile,
-         mayApply refuses and the visited-bounds fit never
-         fires on the wrong tab (review round 3, finding 2).
-         frameVisitedBounds re-checks mayApply inside its own
-         live-map callback as well. */
-      if (located) return;
-      if (!mayApply()) return;
-      frameVisitedBoundsRef.current(spendShot, mayApply);
-    });
-  }, [cameraReady, visitedQuery.isPending, riddenQuery.isPending, mapFailed, variant]);
+    const bounds = lineGeometryBounds(geometry);
+    stopCamera(map);
+    if (bounds) fitMapCamera(map, bounds, { maxZoom: 12 });
+    else resetSpotsCamera(map);
+    autoFitShotsRef.current.consume(variant);
+  }, [cameraReady, mapFailed, variant, visitedQuery.isPending, riddenQuery.isPending]);
+
   /* Follow the Pixel while the reader stays on this tab: the
      location job stores a fresh position about once a minute, so
      re-read it on the same cadence and move ONLY the blue marker
@@ -4496,10 +4113,12 @@ function VisitedMapSection({
     if (variant !== "spots" || !cameraReady) return;
     const map = liveMapRef.current;
     if (!map) return;
+    const canvas = mapContainerRef.current;
+    if (canvas) syncStageCameraPadding(map, canvas, variant);
     const current = spotLocRef.current;
     if (!current) {
       const bounds = pointBounds(filteredSpotsRef.current);
-      if (bounds && !spotSelection) fitMapCamera(map, bounds, { maxZoom: 15 });
+      if (bounds && !spotSelection) fitMapCamera(map, bounds, { maxZoom: 14 });
       else if (!spotSelection) resetSpotsCamera(map);
       return;
     }
@@ -4576,7 +4195,7 @@ function VisitedMapSection({
               Math.max(current.lat, best.point.lat),
             ],
           ],
-          { maxZoom: 15 },
+          { maxZoom: 14 },
         );
       }
     } catch {
@@ -7120,6 +6739,8 @@ function VisitedMapSection({
   useEffect(() => {
     const map = liveMapRef.current;
     if (variant !== "diary" || !cameraReady || !map) return;
+    const canvas = mapContainerRef.current;
+    if (canvas) syncStageCameraPadding(map, canvas, variant);
     fitDiary(map, diary.items, diary.focus);
   }, [variant, cameraReady, diary.items, diary.focus]);
 
@@ -7302,7 +6923,7 @@ function VisitedMapSection({
               <><b>{currentTown?.name}</b><span>行きたい所まで あと{formatDistanceKm(nearestSpot)}</span></>}
           </div>}
           {variant === "municipalities" && currentTown && <div className="map-stage-here">
-            <button type="button" aria-label="今いる市区町村に合わせる" onClick={() => void frameCurrentMunicipality(true)}>
+            <button type="button" aria-label="今いる市区町村に合わせる" onClick={() => void frameCurrentMunicipality()}>
               <b>{currentTown.name}</b> {currentTownRecord ? `は記録済み　${currentTownRecord.visitedOn}から` : "はまだです"}
             </button>
             {!currentTownRecord && <button type="button" onClick={() => {
@@ -7667,7 +7288,7 @@ function VisitedMapSection({
               {variant === "municipalities" && (
               <button
                 type="button"
-                onClick={() => void frameCurrentMunicipality(true)}
+                onClick={() => void frameCurrentMunicipality()}
                 disabled={locBusy}
                 className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-medium disabled:opacity-40"
               >
