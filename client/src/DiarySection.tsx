@@ -215,7 +215,7 @@ export function DiarySection({ model, onOpenFirst }: { model: ReturnType<typeof 
                       <span className="diary-mode" style={{ "--move-color": modeColor(item.mode) } as CSSProperties}>
                         <DiaryIcon mode={item.mode} />{diaryModeLabels[item.mode]}{item.modeSource === "estimate" ? "?" : ""}
                       </span>
-                      <span>{durationLabel(itemMinutes(item))}　約{item.distanceKm.toFixed(1)} km{item.lineName && !item.transit && "　" + item.lineName}</span>
+                      <span>{durationLabel(itemMinutes(item))}　約{item.distanceKm.toFixed(1)} km{item.lineName && !item.transit?.legs.length && "　" + item.lineName}</span>
                     </button>
                     {item.transit?.legs.length ? (
                       <div className="diary-transit">

@@ -6,6 +6,15 @@ import { buildServicePath, clipServicePath, type LngLat, type ServicePath } from
 
 const paths = new Map<string, ServicePath>();
 
+function drawnLength(lines: LngLat[][]) {
+  const points = lines.flat();
+  return points.slice(1).reduce((length, point, index) => {
+    const previous = points[index]!;
+    return length + Math.hypot((point[0] - previous[0]) * Math.cos(point[1] * Math.PI / 180),
+      point[1] - previous[1]);
+  }, 0);
+}
+
 export function diaryTransitLineColor(leg: TransitLeg) {
   const service = diaryTransitService(leg);
   const key = service?.paintColorKey ?? service?.segments[0]?.formalLineKey;
@@ -32,16 +41,28 @@ export function diaryTransitGeometry(leg: TransitLeg) {
   };
   const forward = fits(1);
   const reverse = fits(-1);
-  if ((!forward && !reverse) || (loop && forward && reverse)) return;
+  if (!forward && !reverse) return;
   let full = paths.get(service.id);
   if (!full) {
     full = buildServicePath(service, RIDDEN_LINE_GEOMETRIES);
     paths.set(service.id, full);
   }
-  const clipped = clipServicePath(full, from, to, loop ? (forward ? "outer" : "inner") : undefined);
-  if (!clipped || clipped.approximate) return;
-
-  const lines = clipped.legs.map((part) => part.reversed ? [...part.coords].reverse() : part.coords);
+  const directions = loop
+    ? [forward ? "outer" as const : null, reverse ? "inner" as const : null]
+    : [undefined];
+  const lines = directions.flatMap(direction => {
+    if (direction === null) return [];
+    const candidate = clipServicePath(full, from, to, direction);
+    if (!candidate || candidate.approximate) return [];
+    // This Japanese rail asset can contain missing latitudes encoded as 0.
+    // Keep the surrounding legs; the map bridges the missing geometry.
+    const parts = candidate.legs.map(part => {
+      const coords = part.coords.filter(point => point[1] !== 0);
+      return part.reversed ? coords.reverse() : coords;
+    }).filter(part => part.length > 0);
+    return parts.some(part => part.length > 1) ? [parts] : [];
+  }).sort((a, b) => drawnLength(a) - drawnLength(b))[0];
+  if (!lines) return;
   const directed = !loop && reverse ? lines.reverse().map((line) => [...line].reverse()) : lines;
   const points: LngLat[] = selected.map((index) => [stations[index]!.lng, stations[index]!.lat]);
   return { serviceId: service.id, lines: directed, points };

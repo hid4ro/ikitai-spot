@@ -7453,16 +7453,20 @@ function VisitedMapSection({
                 }
                 aria-hidden={!basemapReady}
               />
-              {variant === "diary" && diary.items.some(item =>
-                item.kind === "move" && item.roadRoute?.geometry.some(segment => segment.kind === "road")) && (
-                <a className="diary-road-attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">
-                  道路：© OpenStreetMap contributors（ODbL）
-                </a>
-              )}
-              {variant === "diary" && diary.entry?.status === "ok" && (
-                <p className="diary-map-status" data-bike={diary.items.some((item) => item.kind === "move" && item.mode === "bike") || undefined}>
-                  <i aria-hidden="true" />{shortDate(diary.entry.date)}　の動きを表示中
-                </p>
+              {variant === "diary" && (
+                <div className="diary-map-labels">
+                  {diary.entry?.status === "ok" && (
+                    <p className="diary-map-status" data-bike={diary.items.some((item) => item.kind === "move" && item.mode === "bike") || undefined}>
+                      <i aria-hidden="true" />{shortDate(diary.entry.date)}　の動きを表示中
+                    </p>
+                  )}
+                  {diary.items.some(item => item.kind === "move" && !item.transit?.legs.length &&
+                    item.roadRoute?.geometry.some(segment => segment.kind === "road")) && (
+                    <a className="diary-road-attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">
+                      道路：© OpenStreetMap contributors（ODbL）
+                    </a>
+                  )}
+                </div>
               )}
               {showMapPane && fallbackPhase !== "gone" && (
                 <div
