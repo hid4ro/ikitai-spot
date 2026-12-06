@@ -34,7 +34,7 @@ export function diaryTransitService(leg: TransitLeg) {
   return matching.length === 1 ? matching[0] : undefined;
 }
 
-const transit = z.object({
+export const diaryTransitSchema = z.object({
   legs: z.array(transitLeg).max(20),
   confidence,
   basis: z.enum(["words", "ledger", "calendar", "pattern", "geo-time", "none"]),
@@ -83,17 +83,17 @@ const item = z.discriminatedUnion("kind", [
     modeSource: z.enum(["intercom", "estimate", "rail", "speed", "none"]),
     distanceKm: z.number().nonnegative(),
     lineName: text.optional(),
-    transit: transit.optional(),
+    transit: diaryTransitSchema.optional(),
     roadRoute: roadRoute.optional(),
     fromMunicipality: text.optional(),
     toMunicipality: text.optional(),
     path: z.array(z.tuple([longitude, latitude])).max(1440),
   }),
   z.object({ kind: z.literal("gap"), ...interval }),
-]).refine((item) => item.kind !== "move" || item.transit === undefined || item.mode === "train", {
-  message: "路線の記録は電車の移動に追加してください",
-}).refine(item => item.kind !== "move" || !item.roadRoute || item.mode === "bike" || item.mode === "walk", {
-  message: "道路形状はバイクまたは徒歩の移動に追加してください",
+]).refine((item) => item.kind !== "move" || item.transit === undefined || item.mode === "train" || item.mode === "road", {
+  message: "路線の記録は電車または鉄道を含む道路移動に追加してください",
+}).refine(item => item.kind !== "move" || !item.roadRoute || item.mode === "bike" || item.mode === "walk" || item.mode === "road", {
+  message: "道路形状は車、バイクまたは徒歩の移動に追加してください",
 });
 
 export type DiaryItem = z.infer<typeof item>;

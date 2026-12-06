@@ -33,7 +33,7 @@ def hav(lat1, lon1, lat2, lon2):
 class H(osmium.SimpleHandler):
     def __init__(self):
         super().__init__()
-        self.edges = collections.defaultdict(list)  # tile -> [(u,v,lat_u,lon_u,lat_v,lon_v,len,w_motor,w_foot,oneway)]
+        self.edges = collections.defaultdict(list)  # tile -> [(u,v,lat_u,lon_u,lat_v,lon_v,len,w_motor,w_foot,w_car,oneway)]
 
     def way(self, w):
         t = w.tags
@@ -44,10 +44,13 @@ class H(osmium.SimpleHandler):
         wm = MOTOR.get(hw)
         if wm is not None and (access in NO or t.get("motor_vehicle") in NO or t.get("motorcycle") in NO):
             wm = None
+        wc = MOTOR.get(hw)
+        if wc is not None and (access in NO or t.get("motor_vehicle") in NO or t.get("motorcar") in NO):
+            wc = None
         wf = FOOT.get(hw)
         if wf is not None and (access in NO or t.get("foot") in NO):
             wf = None
-        if wm is None and wf is None:
+        if wm is None and wf is None and wc is None:
             return
         ow = t.get("oneway")
         oneway = 1 if ow in ("yes", "1", "true") or hw in ("motorway", "motorway_link") or t.get("junction") == "roundabout" else (-1 if ow == "-1" else 0)
@@ -58,7 +61,8 @@ class H(osmium.SimpleHandler):
                 continue
             self.edges[tile_of(la, oa)].append((a, b, la, oa, lb, ob, d,
                                                 wm if wm is not None else -1.0,
-                                                wf if wf is not None else -1.0, oneway))
+                                                wf if wf is not None else -1.0,
+                                                wc if wc is not None else -1.0, oneway))
 
 def main(pbf, out):
     os.makedirs(out, exist_ok=True)
@@ -70,17 +74,23 @@ def main(pbf, out):
         uv = np.array([r[0:2] for r in rows], dtype=np.int64)
         coords = np.array([r[2:6] for r in rows], dtype=np.float32)
         length = np.array([r[6] for r in rows], dtype=np.float32)
-        w = np.array([r[7:9] for r in rows], dtype=np.float32)
-        oneway = np.array([r[9] for r in rows], dtype=np.int8)
+        w = np.array([r[7:10] for r in rows], dtype=np.float32)
+        oneway = np.array([r[10] for r in rows], dtype=np.int8)
         if os.path.exists(path):
             # 地方の境目のマスは2つの地方のファイルに入る。前の地方の分に足し、同じ辺は1つにする。
-            z = np.load(path)
-            uv = np.concatenate([z["uv"], uv]); coords = np.concatenate([z["coords"], coords])
-            length = np.concatenate([z["length"], length]); w = np.concatenate([z["w"], w])
-            oneway = np.concatenate([z["oneway"], oneway])
-            _, keep = np.unique(uv, axis=0, return_index=True)
-            keep.sort()
-            uv, coords, length, w, oneway = uv[keep], coords[keep], length[keep], w[keep], oneway[keep]
+            with np.load(path) as old:
+                weights = old["w"]
+                if weights.shape[1] == 2:
+                    weights = np.column_stack([weights, weights[:, 0]])
+                # Prefer newly generated permissions for edges present in both extracts.
+                uv = np.concatenate([uv, old["uv"]])
+                coords = np.concatenate([coords, old["coords"]])
+                length = np.concatenate([length, old["length"]])
+                w = np.concatenate([w, weights])
+                oneway = np.concatenate([oneway, old["oneway"]])
+        _, keep = np.unique(uv, axis=0, return_index=True)
+        keep.sort()
+        uv, coords, length, w, oneway = uv[keep], coords[keep], length[keep], w[keep], oneway[keep]
         np.savez_compressed(path, uv=uv, coords=coords, length=length, w=w, oneway=oneway)
         total += len(rows)
     print(f"tiles={len(h.edges)} edges={total}")

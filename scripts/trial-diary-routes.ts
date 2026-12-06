@@ -55,10 +55,14 @@ export function readTimeline(markdown: string): Row[] {
   });
 }
 
-function namedStations(text: string) {
-  const names = stations.filter((s) => text.includes(s.name + "駅"));
-  return names.filter(s=>!names.some(other=>other.name!==s.name && other.name.endsWith(s.name)))
-    .sort((a,b)=>text.indexOf(a.name+"駅")-text.indexOf(b.name+"駅"));
+export function namedStations(text: string) {
+  const mentions = Array.from(text.matchAll(/駅/g)).flatMap(match => {
+    const prefix = text.slice(0, match.index);
+    const matches = stations.filter(station => prefix.endsWith(station.name));
+    const longest = Math.max(0, ...matches.map(station => station.name.length));
+    return matches.filter(station => station.name.length === longest);
+  });
+  return [...new Map(mentions.map(station => [station.id, station])).values()];
 }
 
 function stationDistrict(text: string) {

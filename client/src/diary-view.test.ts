@@ -30,7 +30,8 @@ test("touring totals use the bike segments and the stays between them", () => {
   });
   expect(touringSummary(items.filter((item) => item.kind !== "move" || item.mode !== "bike"))).toBeNull();
   const lines = diaryFeatures(items).features.filter((feature) => feature.geometry.type === "LineString");
-  expect(lines.map(({ properties }) => properties.confidence)).toEqual(["unknown"]);
+  expect(lines.filter(line => line.properties.confidence === "routed").map(line => line.geometry.coordinates))
+    .toEqual([ride("09:00", "09:45", "", "", 1).path, ride("11:40", "12:25", "", "", 1, true).path]);
   expect(diaryTime("2026-01-11T01:40:00+09:00", "2026-01-10")).toBe("翌1:40");
 });
 
@@ -62,7 +63,7 @@ test("a Markdown-only diary preserves its timeline and hides address annotations
   expect(entry.markdown).toBe(markdown);
 });
 
-test("confirmed and inferred rail use the same presentation, with a reverse offset", () => {
+test("confirmed and inferred rail use the same presentation, with joined geometry", () => {
   const outward = {
     ...ride("08:00", "09:00", "", "", 19),
     kind: "move" as const, mode: "train" as const, modeSource: "rail" as const,
@@ -90,8 +91,8 @@ test("confirmed and inferred rail use the same presentation, with a reverse offs
   ] } };
   expect(saveDiarySchema.safeParse({ ...day, items: [forged] }).success).toBe(false);
   const lines = diaryFeatures([outward, back]).features.filter((feature) => feature.geometry.type === "LineString");
-  expect(lines.some((line) => line.properties.confidence === "routed" && !line.properties.returning && line.geometry.coordinates.length > 2)).toBe(true);
-  expect(lines.some((line) => line.properties.confidence === "routed" && line.properties.returning)).toBe(true);
+  expect(lines.some((line) => line.properties.confidence === "routed" && line.geometry.coordinates.length > 2)).toBe(true);
+  expect(lines.some((line) => line.properties.confidence === "routed" && line.properties.index === 1)).toBe(true);
   const unknown = diaryFeatures([{ ...outward, transit: undefined }]).features[0];
   expect(unknown?.properties.confidence).toBe("unknown");
   const connector = unknown?.geometry.coordinates;
@@ -99,7 +100,8 @@ test("confirmed and inferred rail use the same presentation, with a reverse offs
   expect(connector?.[0]).toEqual(outward.path[0]);
   expect(connector?.at(-1)).toEqual(outward.path.at(-1));
   expect((connector?.[8] as [number, number] | undefined)?.[1]).not.toBe(outward.path[0]?.[1]);
-  expect(diaryFeatures([outward, { kind: "gap", start: jst("08:10"), end: jst("08:20") }]).features).toEqual([]);
+  expect(diaryFeatures([outward, { kind: "gap", start: jst("08:10"), end: jst("08:20") }])
+    .features.some(feature => feature.properties.confidence === "routed")).toBe(true);
 });
 
 test("diary-only station additions retain route order and validate against the diary schema", async () => {
@@ -117,4 +119,65 @@ test("diary-only station additions retain route order and validate against the d
       legs:[{line:"京急本線",lineId:"diary-keikyu-main",from:"品川",to:"新馬場",via:["北品川"],confidence:"inferred"}],
     }},
   ]}).success).toBe(true);
+});
+
+test("road shapes join observed endpoints and offline links remain dotted", () => {
+  const move: DiaryMove = {
+    ...ride("09:00", "09:45", "出発市", "目的市", 10), mode: "road",
+    roadRoute: { basis: { road: 2, gap: 0, snapped: 4, dropped: 0 }, geometry: [
+      { kind: "road", coords: [[139.001, 35], [139.03, 35.01], [139.08, 35]] },
+      { kind: "road", coords: [[139.09, 35], [139.14, 35.01], [139.199, 35]] },
+    ] },
+  };
+  const lines = diaryFeatures([move]).features.filter(feature => feature.geometry.type === "LineString");
+  expect(lines.map(line => line.properties.confidence)).toEqual(["unknown", "routed", "unknown", "routed", "unknown"]);
+  for (let i = 1; i < lines.length; i++) {
+    expect(lines[i - 1]!.geometry.coordinates.at(-1)).toEqual(lines[i]!.geometry.coordinates[0]);
+  }
+});
+
+test("road observations retain closed loops and connector directions", () => {
+  const bike = { ...ride("09:00", "09:45", "", "", 10), path: [[139, 35], [139.1, 35.1], [139, 35]] } satisfies DiaryMove;
+  const loop = diaryFeatures([bike]).features[0];
+  expect(loop?.geometry.coordinates).toEqual(bike.path);
+  const train = { ...bike, mode: "train", path: [[139, 35], [139.1, 35]] } satisfies DiaryMove;
+  const reverse = { ...train, start: jst("10:00"), end: jst("10:20"), path: [...train.path].reverse() };
+  const connectors = diaryFeatures([train, reverse]).features;
+  expect(connectors.map(feature => feature.properties.index)).toEqual([0, 1]);
+});
+
+test("Hokuso station order and shape work in both directions", async () => {
+  const { diaryRailStations } = await import("../../shared/diary-rail-master");
+  const { diaryTransitGeometry } = await import("./diary-transit");
+  const names = diaryRailStations("hokuso").map(station => station.name);
+  expect(names.slice(names.indexOf("東松戸"), names.indexOf("印西牧の原") + 1)).toEqual([
+    "東松戸", "松飛台", "大町", "新鎌ヶ谷", "西白井", "白井", "小室", "千葉ニュータウン中央", "印西牧の原",
+  ]);
+  const outward = { line: "北総線", lineId: "hokuso", from: "東松戸", to: "西白井",
+    via: ["松飛台", "大町", "新鎌ヶ谷"], confidence: "inferred" } as const;
+  const forward = diaryTransitGeometry({ ...outward, via: [...outward.via] })!;
+  const reverse = diaryTransitGeometry({ ...outward, from: outward.to, to: outward.from, via: [...outward.via].reverse() })!;
+  expect(forward.lines.flat().length).toBeGreaterThan(5);
+  expect(reverse.lines.flat()).toEqual([...forward.lines.flat()].reverse());
+});
+
+test("an unspecified Yamanote leg takes the shorter drawable arc", async () => {
+  const { diaryTransitGeometry } = await import("./diary-transit");
+  const leg = { line: "山手線", lineId: "yamanote", from: "大崎", to: "新宿", confidence: "inferred" } as const;
+  const automatic = diaryTransitGeometry({ ...leg, via: [] })!;
+  const west = diaryTransitGeometry({ ...leg, via: ["渋谷"] })!;
+  expect(automatic.lines).toEqual(west.lines);
+});
+
+test("unavailable rail geometry marks via stations and joins a mixed move to its final fix", () => {
+  const move = { ...ride("09:00", "09:45", "", "", 10), mode: "road",
+    transit: { version: 1, confidence: "unknown", basis: "none", sources: [], legs: [
+      { line: "北総線", lineId: "hokuso", from: "東松戸", to: "西白井", via: ["松飛台", "大町"], confidence: "unknown" },
+    ] } } satisfies DiaryMove;
+  const features = diaryFeatures([move]).features;
+  expect(features.filter(feature => feature.properties.station)).toHaveLength(4);
+  const lines = features.filter(feature => feature.geometry.type === "LineString");
+  expect(lines).toHaveLength(5);
+  expect(lines.map(line => line.properties.mode)).toEqual(["train", "train", "train", "train", "road"]);
+  expect(lines.at(-1)?.geometry.coordinates.at(-1)).toEqual(move.path.at(-1));
 });
