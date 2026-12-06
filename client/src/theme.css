@@ -447,3 +447,21 @@
   .map-stage :is(.map-stage-sheet, .map-stage-controls) { transition-duration: 320ms !important; }
   .map-stage[style*="--sheet-drag-offset"] :is(.map-stage-sheet, .map-stage-controls) { transition-duration: 0ms !important; }
 }
+
+/* The map camera and attribution share the space reserved by the sheet. */
+.map-stage-map { --map-attribution-right: 0px; --map-attribution-bottom: calc(var(--sheet-visible) + 56px); }
+.map-stage-map :is(.maplibregl-ctrl-top-left, .maplibregl-ctrl-top-right) .maplibregl-ctrl-group {
+  display: none;
+}
+.map-stage-map .maplibregl-ctrl-bottom-right,
+.map-stage-map .map-stage-attribution {
+  right: var(--map-attribution-right);
+  bottom: var(--map-attribution-bottom);
+}
+@media (min-width: 900px) {
+  .map-stage-map { right: 0; --map-attribution-right: 420px; --map-attribution-bottom: 56px; }
+  .map-stage[data-level="0"] .map-stage-map { --map-attribution-right: 0px; }
+  .map-stage-map :is(.map-stage-controls, .map-stage-fab.map-stage-menu-button, .map-stage-here) {
+    margin-right: var(--map-attribution-right);
+  }
+}

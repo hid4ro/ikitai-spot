@@ -77,6 +77,8 @@ export type MapLibreLike = {
   getBearing?: () => number;
   getPitch?: () => number;
   jumpTo?: (options: Record<string, unknown>) => void;
+  setPadding?: (padding: { top: number; bottom: number; left: number; right: number }) => void;
+  getPadding?: () => { top: number; bottom: number; left: number; right: number };
   cameraForBounds?: (bounds: [[number, number], [number, number]], options: Record<string, unknown>) => Record<string, unknown> | undefined;
   off?: (event: string, callback: () => void) => void;
   /* The map canvas element; the distribution map flips its cursor to

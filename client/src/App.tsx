@@ -35,8 +35,8 @@ import { diaryFeatures, fitDiary, paintDiary } from "./diary-map";
 import { shortDate } from "./diary-view";
 import type { DiaryFirst } from "../../shared/diary";
 import { mountPlaceListMap } from "./map-helpers.mjs";
-import type { MapLibreLike, PlaceListMapHandle } from "./map-helpers.mjs";
-import type { GeoJsonGeometry, GeoJsonLineGeometry } from "./geojson";
+import type { MapLibreLike, MapOverlay, PlaceListMapHandle } from "./map-helpers.mjs";
+import { drawableRailFeatures, drawableRailGeometry, type GeoJsonGeometry, type GeoJsonLineGeometry } from "./geojson";
 import {
   ensureBoundaryManifest,
   ensurePrefectureBorders,
@@ -104,6 +104,7 @@ import {
 } from "./line-totals";
 import {
   firstLineByOperator,
+  nearestRiddenLine,
   groupLinesByOperator,
   operatorOfLine,
   UNKNOWN_OPERATOR_GROUP,
@@ -121,7 +122,6 @@ import {
 import {
   applyUnriddenLineGhostLatest,
   applyVariantPaint,
-  decideSpotDataRemount,
   GHOST_SPOT_PAINT,
   lineRowForPaintedFeature,
   mapPaneBlockRendered,
@@ -129,10 +129,8 @@ import {
   shouldMountLiveMap,
   spotsInitialCamera,
   stickyPaneVisibleTop,
-  type MapMountKeys,
   type RecordMapVariant,
   type UnriddenGhostResult,
-  type UnriddenLineFeature,
 } from "./map-variant";
 import {
   createSelectionSequencer,
@@ -146,9 +144,13 @@ import {
   type PressSnapshot,
 } from "./tap-guard";
 import {
+  autoFitGate,
+  autoFitMayApply,
+  autoFitMayPublishLocation,
   consumeRecordRetakeCameraRequest,
+  createAutoFitRuns,
+  createAutoFitShots,
   createSharedLocationPublisher,
-  fitBoundsPadding,
   focusCameraPlan,
   resolveFrameLocation,
 } from "./map-framing";
@@ -173,10 +175,20 @@ const FIELDS = actionFields<typeof Actions>();
    that the list below stays in reach (the reader found the old
    60dvh / 32rem pane far too big). Horizontally the pane breaks out
    of the page column's side padding and runs edge to edge. */
-function mapSheetHeightPx(): number {
-  if (typeof window === "undefined" || window.matchMedia("(min-width: 900px)").matches) return 0;
-  const sheet = document.querySelector(".map-stage-sheet");
-  return sheet ? Math.max(0, window.innerHeight - sheet.getBoundingClientRect().top) : 0;
+function mapSheetHeightPx(stage = document.querySelector<HTMLElement>(".map-stage")): number {
+  if (!stage || window.matchMedia("(min-width: 900px)").matches) return 0;
+  if (stage.dataset.level === "0") return 80;
+  return stage.clientHeight * (stage.dataset.level === "2" ? .88 : .5);
+}
+
+function mapPanelWidthPx(canvas: HTMLElement | null): number {
+  if (!canvas || !window.matchMedia("(min-width: 900px)").matches) return 0;
+  const stage = canvas.closest(".map-stage");
+  return stage?.getAttribute("data-level") === "0" ? 0 : 420;
+}
+
+function visibleMapWidth(canvas: HTMLElement): number {
+  return canvas.clientWidth - mapPanelWidthPx(canvas);
 }
 
 const mapModes = ["spots", "map", "lines", "diary"] as const;
@@ -2521,7 +2533,7 @@ type UnvisitedAreaFeature =
 
 /* Unvisited boundaries, line-only: every municipality in the
    boundary data loaded so far that is NOT in the ledger. Shared by
-   the map mount and by refreshNationwideBoundarySources below, so
+   the shared overlay builder, so
    a prefecture that arrives in the background paints exactly what
    a fresh mount would have painted. A name ending in 「区」 is
    drawn only when it is a Tokyo special ward; a designated city
@@ -2575,7 +2587,7 @@ function buildWardLineFeatures(visitedKeys: ReadonlySet<string>): {
 /* Layer specs for the two overlays whose data grows after the
    mount (unvisited municipality outlines, unvisited designated
    cities' ward lines). The mount passes them to the map runtime;
-   refreshNationwideBoundarySources reuses them when it has to add
+   the guarded installer reuses them when it has to add
    a source the mount could not create yet (its data was empty at
    mount time). Paint comments live with the mount's overlay code. */
 const UNVISITED_AREAS_LAYER = {
@@ -2606,7 +2618,7 @@ const DESIGNATED_WARDS_UNVISITED_LAYER = {
 
 /* Prefecture border layer spec — same sharing rule as the two
    specs above: the mount paints it from the overlay list, and
-   refreshNationwideBoundarySources reuses it when it has to add
+   the shared overlay builder reuses it when adding
    the source late (the borders file failed at mount time and
    only arrived on a retry). Paint values live with the mount's
    overlay code comment. */
@@ -2623,7 +2635,7 @@ const PREFECTURE_BORDERS_LAYER = {
 } as const;
 
 /* Prefecture border features from the store's current lines —
-   shared by the mount and by refreshNationwideBoundarySources,
+   shared by the guarded overlay installer,
    so borders that only arrive on a retry paint exactly what a
    fresh mount would have painted. */
 function buildPrefectureBorderFeatures() {
@@ -2632,69 +2644,6 @@ function buildPrefectureBorderFeatures() {
     properties: {},
     geometry: { type: "LineString", coordinates },
   }));
-}
-
-/* After the mount, background prefecture loads grow three of the
-   map's sources: the unvisited municipality outlines, the
-   unvisited designated cities' ward lines, and the prefecture
-   borders (whose file belongs to the priority set, so it is only
-   ever missing when it failed at mount time and lands on a
-   retry). This pushes the rebuilt data into the live map (adding
-   a source + layer first when the mount had no data for it yet),
-   keeping the boundary paint order by inserting late layers
-   below the first overlay layer that already sits above them.
-   Called on every boundary version bump; a no-op until the map
-   exists and for sources whose data the new loads did not change
-   in kind. */
-function refreshNationwideBoundarySources(
-  map: MapLibreLike,
-  municipalities: readonly VisitedMunicipality[],
-): void {
-  const visitedKeys = new Set(
-    municipalities.map((m) => `${m.prefecture}|${m.name}`),
-  );
-  const jobs: {
-    sourceId: string;
-    layer:
-      | typeof UNVISITED_AREAS_LAYER
-      | typeof DESIGNATED_WARDS_UNVISITED_LAYER
-      | typeof PREFECTURE_BORDERS_LAYER;
-    features: unknown[];
-    aboveLayerIds: string[];
-  }[] = [
-    {
-      sourceId: "unvisited-areas",
-      layer: UNVISITED_AREAS_LAYER,
-      features: buildUnvisitedAreaFeatures(visitedKeys),
-      aboveLayerIds: ["visited-areas-outline", "prefecture-borders-line", "visited-lines-casing"],
-    },
-    {
-      sourceId: "designated-city-wards-unvisited",
-      layer: DESIGNATED_WARDS_UNVISITED_LAYER,
-      features: buildWardLineFeatures(visitedKeys).unvisited,
-      aboveLayerIds: ["unvisited-areas-outline", "visited-areas-outline", "prefecture-borders-line", "visited-lines-casing"],
-    },
-    {
-      sourceId: "prefecture-borders",
-      layer: PREFECTURE_BORDERS_LAYER,
-      features: buildPrefectureBorderFeatures(),
-      /* Above the borders sit only the ridden lines and the
-         focus layers; anchor below whichever of those exists. */
-      aboveLayerIds: ["visited-lines-casing", "visited-focus-fill"],
-    },
-  ];
-  for (const job of jobs) {
-    const data = { type: "FeatureCollection", features: job.features };
-    const source = map.getSource(job.sourceId);
-    if (source) {
-      source.setData(data);
-      continue;
-    }
-    if (job.features.length === 0) continue;
-    map.addSource(job.sourceId, { type: "geojson", data });
-    const beforeId = job.aboveLayerIds.find((id) => map.getLayer(id));
-    map.addLayer({ ...job.layer }, beforeId);
-  }
 }
 
 /* ---------------- unvisited-spot ghost points ----------------
@@ -3088,6 +3037,13 @@ function trackIntersectsViewport(
   });
 }
 
+const drawableRailLines: LineGeometryMap = Object.fromEntries(
+  Object.entries(RIDDEN_LINE_GEOMETRIES as unknown as LineGeometryMap).map(([key, line]) => {
+    const geometry = drawableRailGeometry(line.geometry);
+    return [key, geometry.type === "MultiLineString" ? { ...line, geometry } : line];
+  }),
+);
+
 function VisitedMapSection({
   active,
   variant,
@@ -3264,7 +3220,7 @@ function VisitedMapSection({
     };
   }, [visitedQuery.data, visitedQuery.isError]);
   /* Once the priority set is in, the rest of the country streams
-     in behind it; refreshNationwideBoundarySources (below, on
+     in behind it; the overlay synchronization effect (below, on
      every boundaryVersion bump) completes the nationwide layers
      in place as those files land. The prefecture the reader is
      currently in heads the background queue (it is NOT part of
@@ -3479,12 +3435,6 @@ function VisitedMapSection({
     useState<UnriddenGhostResult | null>(null);
   const unriddenGhostRef = useRef(unriddenGhost);
   unriddenGhostRef.current = unriddenGhost;
-  /* The mount overlay bake still reads a plain feature list:
-     the latest result's features, or none before the first
-     result lands. Whether they may be baked at all is decided
-     where the overlay is built (the coverage-key check). */
-  const unriddenLineFeatures: readonly UnriddenLineFeature[] =
-    unriddenGhost?.features ?? [];
   /* The ghost context every focus change hands to
      setUnriddenRemainderFocus: the canonical features as the
      worker last delivered them and the current coverage, read
@@ -3839,6 +3789,17 @@ function VisitedMapSection({
      no Pixel position — the spots framing effect leaves the
      camera alone without one, so the record tab's view would
      otherwise linger. Instant, like the mount. */
+  const resetSpotsCamera = (map: MapLibreLike) => {
+    const { center, zoom } = spotsInitialCamera(
+      mapContainerRef.current ? visibleMapWidth(mapContainerRef.current) : 0,
+    );
+    try {
+      stopCamera(map);
+      moveMapCamera(map, { center: [center.lng, center.lat], zoom, duration: 0 });
+    } catch {
+      /* framing is a cue; a failure leaves the current view */
+    }
+  };
   const [locBusy, setLocBusy] = useState(false);
   /* Busy flag for this tab's own 「Pixelの位置を取り直す」 button
      (separate from locBusy, which belongs to the frame button). */
@@ -3880,8 +3841,8 @@ function VisitedMapSection({
      reader toggled fullscreen mid-flight must frame with the
      CURRENT state, not the state at request time (v89 review
      round 2, finding 4). */
-  const mapFitPadding = (base = 36) =>
-    fitBoundsPadding(true, mapSheetHeightPx(), base);
+  // MapLibre already accounts for its persistent sheet/panel padding.
+  const mapFitPadding = (base = 36) => base;
   const frameCurrentMunicipality = async (
     manual: boolean,
     onApplied?: () => void,
@@ -3996,6 +3957,332 @@ function VisitedMapSection({
      initial camera instead of leaving the スポット tab's view.
      Falls back to the whole-country camera when nothing is
      placeable. */
+  const frameVisitedBounds = (
+    onApplied?: () => void,
+    mayApply?: () => boolean,
+  ) => {
+    withLiveMapRef.current((map) => {
+      if (variantRef.current === "spots" || variantRef.current === "diary") return;
+      /* The fallback belongs to the run that started it: when
+         that run's tab is no longer showing — the reader moved
+         市区町村 → 路線 and the 路線 fit already landed — or a
+         newer run superseded it, or the tab's focus was
+         picked, this fit must not fire on the tab now showing
+         (review round 3, finding 2). */
+      if (mayApply && !mayApply()) return;
+      try {
+        stopCamera(map);
+        let minLng = Infinity;
+        let minLat = Infinity;
+        let maxLng = -Infinity;
+        let maxLat = -Infinity;
+        for (const m of municipalitiesRef.current) {
+          const point = representativePoint(m);
+          if (!point) continue;
+          if (point.lng < minLng) minLng = point.lng;
+          if (point.lat < minLat) minLat = point.lat;
+          if (point.lng > maxLng) maxLng = point.lng;
+          if (point.lat > maxLat) maxLat = point.lat;
+        }
+        const reduceMotion =
+          typeof window !== "undefined" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (Number.isFinite(minLng)) {
+          if (minLng === maxLng && minLat === maxLat) {
+            minLng -= 0.04;
+            maxLng += 0.04;
+            minLat -= 0.03;
+            maxLat += 0.03;
+          }
+          fitMapCamera(map,
+            [
+              [minLng, minLat],
+              [maxLng, maxLat],
+            ],
+            { padding: mapFitPadding(), maxZoom: 15, duration: reduceMotion ? 0 : 600 },
+          );
+        } else {
+          resetSpotsCamera(map);
+        }
+        /* The fallback fit landed: same spend-on-apply rule
+           as the primary framing (v89 review round 2,
+           finding 1). */
+        onApplied?.();
+      } catch {
+        /* framing is best-effort; a failure leaves the current view */
+      }
+    });
+  };
+  const frameVisitedBoundsRef = useRef(frameVisitedBounds);
+  frameVisitedBoundsRef.current = frameVisitedBounds;
+  /* The 路線 tab's default framing (subtask 1483): fit the camera
+     to the whole extent of the recorded line nearest the current
+     location, so the full line is in view at the tab's default
+     scale. With no recorded line to place (no rides, or none
+     resolving to a geometry), a small box around the location
+     itself is fitted instead — the same box the municipality
+     framing uses when no boundary contains the position. Returns
+     whether a location was found at all, so the caller can fall
+     back to the visited bounds when there is none. Runs only
+     while the 路線 tab is showing: a location read that outlives
+     a tab switch must not yank the new tab's camera. */
+  const frameNearestRiddenLine = async (
+    onApplied?: () => void,
+    mayApply?: () => boolean,
+    publish?: (loc: {
+      lat: number;
+      lng: number;
+      label: string;
+      capturedAtMs: number;
+    }) => boolean,
+  ): Promise<boolean> => {
+    const loc = await resolveCurrentLocation();
+    if (!loc) {
+      return false;
+    }
+    /* Same publish rule as frameCurrentMunicipality above
+       (review rounds 4–6): a superseded run's read — or a
+       held read whose capture is older than the position
+       already adopted — never reaches the shared location,
+       and a refused publish no longer stops the framing:
+       the fit continues on the position already adopted
+       while the run is still valid (round 6, P2-2). */
+    const published = publish ? publish(loc) : publishSharedLocation(loc);
+    const frameLoc = resolveFrameLocation(
+      loc,
+      published,
+      currentLocRef.current,
+    );
+    if (!frameLoc) return true;
+    const nearest = nearestRiddenLine(
+      { lat: frameLoc.lat, lng: frameLoc.lng },
+      riddenRowsRef.current,
+      drawableRailLines,
+      LINE_KEY_BY_NAME,
+    );
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    withLiveMapRef.current((map) => {
+      if (variantRef.current !== "lines") return;
+      /* Same late-landing refusal as the municipality
+         framing: a pick made while the read was out, or a
+         newer 路線 run from a tab round trip, retires this
+         run before it can move the camera (review round 3,
+         finding 1). */
+      if (mayApply && !mayApply()) return;
+      try {
+        stopCamera(map);
+        ensureFocusListenersRef.current(map);
+        drawCurrentLocationMarker(map, frameLoc.lat, frameLoc.lng, false);
+        let [[minLng, minLat], [maxLng, maxLat]] = nearest?.bounds ?? [
+          [frameLoc.lng - 0.04, frameLoc.lat - 0.03],
+          [frameLoc.lng + 0.04, frameLoc.lat + 0.03],
+        ];
+        if (minLng === maxLng && minLat === maxLat) {
+          minLng -= 0.04;
+          maxLng += 0.04;
+          minLat -= 0.03;
+          maxLat += 0.03;
+        }
+        fitMapCamera(map,
+          [
+            [minLng, minLat],
+            [maxLng, maxLat],
+          ],
+          { padding: mapFitPadding(), maxZoom: 15, duration: reduceMotion ? 0 : 600 },
+        );
+        /* The fit landed on the camera (the lines tab guard
+           above passed): the auto-fit caller spends its one
+           shot here. A run the guard dropped — the reader
+           left for 市区町村 while the location read was out —
+           never reaches this line, so its shot survives for
+           the return visit (v89 review round 2, finding 1). */
+        onApplied?.();
+      } catch {
+        /* framing is best-effort; a failure leaves the current view */
+      }
+    });
+    return true;
+  };
+  /* The record tabs' one-shot default framing: the 路線 tab fits
+     the recorded line nearest the current location (subtask
+     1483), the 市区町村 tab fits the municipality the reader is
+     in. Returns whether a location was found at all. onApplied
+     is forwarded to whichever framing runs: it fires from
+     inside the live-map callback, once the fit has actually
+     been issued to the camera (v89 review round 2, finding 1).
+     mayApply is forwarded the same way: the framing consults
+     it inside that callback, at the moment the fit would be
+     issued, and drops the fit when the run is no longer valid
+     (v89 review round 3, findings 1–2). publish is consulted
+     earlier, the moment the location read lands: it is the
+     auto-fit effect's composition of the run-currency check
+     (a superseded run discards its read before it can
+     rewrite the shared location the スポット tab plots
+     from, round 4) and the single shared publisher (a held
+     read whose capture is older than the position already
+     adopted is refused the same way, rounds 5–6). A refused
+     publish does not stop the framing: the fit continues on
+     the adopted position while the run is still valid
+     (round 6, P2-2). */
+  const frameRecordDefault = (
+    onApplied?: () => void,
+    mayApply?: () => boolean,
+    publish?: (loc: {
+      lat: number;
+      lng: number;
+      label: string;
+      capturedAtMs: number;
+    }) => boolean,
+  ): Promise<boolean> => {
+    if (variantRef.current === "lines")
+      return frameNearestRiddenLine(onApplied, mayApply, publish);
+    return frameCurrentMunicipality(false, onApplied, mayApply, publish);
+  };
+  const frameRecordDefaultRef = useRef(frameRecordDefault);
+  frameRecordDefaultRef.current = frameRecordDefault;
+  /* One-shot default framing state, one shot PER record tab
+     (map-framing.ts): the tabs' initializations are independent
+     (v89 review round 1, finding 1) — consuming 市区町村's shot
+     must not spend 路線's, or 路線 would open on whatever
+     camera 市区町村 left behind. */
+  const autoFitShotsRef = useRef(createAutoFitShots());
+  /* Run tokens for the same framing (map-framing.ts): each
+     run the effect starts takes the tab's next token, which
+     supersedes the tab's earlier runs — a 路線 run started
+     before a 市区町村 round trip can no longer land after
+     the run the return visit started (v89 review round 3,
+     finding 1). */
+  const autoFitRunsRef = useRef(createAutoFitRuns());
+  /* The shared location's publisher lives next to the
+     spotLoc state above (v89 review round 6, P2-1): every
+     adoption route funnels through publishSharedLocation,
+     so the framing reads are no longer the only writers
+     that move the freshness bar. */
+  useEffect(() => {
+    /* The スポット tab owns the camera while it is showing
+       (unification, subtask 1460): its framing effect fits
+       location + nearest, so the record auto-fit stays pending
+       — without consuming its one shot — until a record tab is
+       entered. This effect is the ONE entry point for the
+       record tabs' initial framing (v89 review round 1,
+       finding 3): it waits for the map AND for both ledgers
+       before framing starts, so a slow ridden-lines ledger
+       can no longer let an empty-ledger framing win the race
+       through a side path. The variant-change effect below
+       therefore does no framing of its own — when the map is
+       not ready yet this effect simply stays pending and runs
+       when mapReady rises. Whether the shot may run, must
+       wait, or is spent without framing is autoFitGate's call
+       (map-framing.ts): it reads THIS tab's own picked focus
+       only, so a municipality picked on the 市区町村 tab no
+       longer spends — or suppresses — the 路線 tab's first
+       fit (v89 review round 2, finding 1). */
+    if (!ledgerTab) return;
+    if (autoFitShotsRef.current.used(variant)) return;
+    const gate = autoFitGate(variant, {
+      mapFailed,
+      mapReady: mapReady !== 0,
+      visitedPending: visitedQuery.isPending,
+      riddenPending: riddenQuery.isPending,
+      focusPicked: {
+        municipalities: focusedIdRef.current !== null,
+        /* A picked unridden line counts as a picked focus too
+           (subtask 1623): an entry auto-fit must not overwrite
+           its fit, the same as a ridden line's. */
+        lines:
+          focusedLineIdRef.current !== null ||
+          focusedUnriddenLineKeyRef.current !== null,
+      },
+    });
+    if (gate === "wait") return;
+    if (gate === "spend-without-framing") {
+      autoFitShotsRef.current.consume(variant);
+      return;
+    }
+    /* The shot is spent only when a fit actually lands on the
+       camera: spendShot rides into the framing functions and
+       fires from inside their live-map callbacks, past their
+       tab guards. A run the reader's tab switch drops on the
+       way — the 路線 location read landing after a move to
+       市区町村 — spends nothing, so the shot is still there
+       when the reader comes back and this effect frames the
+       tab then (v89 review round 2, finding 1). */
+    const shotTab = variant;
+    const spendShot = () => autoFitShotsRef.current.consume(shotTab);
+    /* This run's token and its apply-time validity (v89
+       review round 3, findings 1–2): the framing functions
+       consult mayApply inside their live-map callbacks, at
+       the moment the fit would be issued, and the fallback
+       below consults it before firing at all. The run may
+       apply only while its own tab is still showing, it is
+       still that tab's latest run, and the tab's own focus
+       is unpicked — a pick made while the location read was
+       out, a newer run from a tab round trip, or a move to
+       the other record tab each retire the run, and a run
+       retired without applying spends nothing, so the shot
+       survives for the next visit as before. */
+    const runToken = autoFitRunsRef.current.begin(shotTab);
+    const mayApply = () =>
+      autoFitMayApply({
+        tabShowing: variantRef.current === shotTab,
+        runCurrent: autoFitRunsRef.current.isCurrent(shotTab, runToken),
+        focusPicked:
+          shotTab === "lines"
+            ? focusedLineIdRef.current !== null ||
+              focusedUnriddenLineKeyRef.current !== null
+            : focusedIdRef.current !== null,
+      });
+    /* The same run token gates the read's publication into
+       the shared location (v89 review round 4), composed
+       with the single shared publisher (rounds 5–6): the
+       framing functions consult publish the moment their
+       location read lands, before the shared writes, so a
+       run this round trip superseded discards its stale
+       coordinates instead of dragging the スポット tab's
+       marker and framing back to the old position — and so
+       does a run held across a tab switch whose capture is
+       older than the position already adopted (its own
+       tab's token still names it current, so currency alone
+       would admit it). Currency plus freshness are the only
+       conditions: a still-current run's read is the freshest
+       position even when its camera fit may not apply. */
+    const publish = (loc: {
+      lat: number;
+      lng: number;
+      label: string;
+      capturedAtMs: number;
+    }): boolean => {
+      if (
+        !autoFitMayPublishLocation({
+          runCurrent: autoFitRunsRef.current.isCurrent(shotTab, runToken),
+        })
+      )
+        return false;
+      return publishSharedLocation(loc);
+    };
+    void frameRecordDefaultRef.current(
+      spendShot,
+      mayApply,
+      publish,
+    ).then((located) => {
+      /* No Pixel position: the record tabs' initial camera is the
+         visited municipalities' bounds, not the スポット tab's
+         view left behind (review round 1, finding 4). The
+         fallback is this run's second half, so it stands or
+         falls with the run: when the reader has moved to the
+         other record tab — whose own fit may already have
+         landed — or this tab's focus was picked meanwhile,
+         mayApply refuses and the visited-bounds fit never
+         fires on the wrong tab (review round 3, finding 2).
+         frameVisitedBounds re-checks mayApply inside its own
+         live-map callback as well. */
+      if (located) return;
+      if (!mayApply()) return;
+      frameVisitedBoundsRef.current(spendShot, mayApply);
+    });
+  }, [mapReady, visitedQuery.isPending, riddenQuery.isPending, mapFailed, variant]);
   /* Follow the Pixel while the reader stays on this tab: the
      location job stores a fresh position about once a minute, so
      re-read it on the same cadence and move ONLY the blue marker
@@ -4181,10 +4468,8 @@ function VisitedMapSection({
      Off the スポット tab this does nothing: the dots are hidden
      there, and the record tabs own the camera. */
   useEffect(() => {
-    if (variant !== "spots") return;
-    if (mapReady === 0) return;
     const map = liveMapRef.current;
-    if (!map) return;
+    if (!map || !mapReady) return;
     try {
       map
         .getSource("list-spot-points")
@@ -4193,6 +4478,12 @@ function VisitedMapSection({
       /* a failed re-plot leaves the previous dots; the list below
          is unaffected */
     }
+  }, [filteredSpotsKey, mapReady]);
+  useEffect(() => {
+    if (variant !== "spots") return;
+    if (mapReady === 0) return;
+    const map = liveMapRef.current;
+    if (!map) return;
     const current = spotLocRef.current;
     if (!current) {
       return;
@@ -4279,7 +4570,7 @@ function VisitedMapSection({
     // filteredSpotsKey / spotLoc / mapReady / variant are the
     // triggers; refs carry the current values into the effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filteredSpotsKey, spotLoc, mapReady]);
+  }, [filteredSpotsKey, spotLoc, mapReady, variant]);
 
   /* Camera requests the spots framing effect could not take
      (unification, subtask 1460 — moved from SpotListMap): a
@@ -4500,125 +4791,18 @@ function VisitedMapSection({
      the rebuild was skipped (review round 1, finding 5): the
      next record-tab entry rebuilds, and hands the new mount its
      one-shot auto-fit back. */
-  const lastMountKeysRef = useRef<MapMountKeys | null>(null);
 
-  /* Mount the interactive map once the priority boundary set has
-     settled (boundarySettled — until then the static preview
-     covers the pane). The mount does NOT wait for the municipality
-     ledger's rows: they only feed the runtime's row-selection
-     sync, and on the 路線 tab — or for a reader whose only
-     records are rides — they do not exist at all, yet the map
-     must still come up (integrated review round 1, high: the
-     mount used to abort silently when the rows were short, and
-     the pane sat on ライブ地図を読み込み中 forever). Missing
-     rows are padded with detached placeholders so the runtime's
-     index alignment (rows[i] ↔ places[i]) survives; a detached
-     element's class toggles, listeners and scrollIntoView are
-     harmless no-ops. No numbered pins
-     are drawn: zoomed out they piled up over the Kanto cluster and
-     buried the painted fills, which are the actual collection. Places
-     still register with the runtime (it frames the initial camera on
-     them) via markers that render nothing. Selection runs both ways
-     without pins: a ledger row tap flies the map to the shape, and a
-     tap on a painted shape highlights it and scrolls the ledger to
-     its row (see ensureFocusListeners). When the runtime cannot run,
-     the stored static map of the same municipalities takes its
-     place. The mount also waits for showMapPane (shouldMountLiveMap):
-     the container it mounts into only renders under that condition,
-     so a mount attempted before it — boundary data settled while
-     the only record, an unlinked ride, was still in flight — found
-     no container and never retried when the frame appeared
-     (integrated review round 2, high). The mount carries the
-     スポット tab's dots too (unification, subtask 1460): the
-     filtered spot points ride along as one more overlay, hero on
-     the スポット tab and hidden on the record tabs by the variant
-     paint — one mount, one basemap load, for all three tabs. On
-     the スポット tab the mount passes the old spot map's
-     whole-country initial camera (an explicit center also skips
-     the runtime's place-fit); the spots framing effect below
-     owns the first fit from there. */
-  useEffect(() => {
-    if (!shouldMountLiveMap(mapFailed, boundarySettled, showMapPane)) {
-      /* No mount here: drop any live instance instead of leaving
-         it attached to a removed container (review round 1,
-         finding 1 — the empty record state used to keep the
-         instance while its DOM went away, and the next スポット
-         visit made a second one). */
-      destroyLiveMap();
-      lastMountKeysRef.current = null;
-      return;
-    }
-    const nextKeys: MapMountKeys = {
-      placesKey,
-      riddenLinesKey,
-      mapAttempt,
-      mapFailed,
-      boundarySettled,
-      showMapPane,
-    };
-    /* The mount always mounts when it runs: the record-data
-       skip decision lives in the data-watch effect below, not
-       here (review round 2, finding 5). */
-    lastMountKeysRef.current = nextKeys;
-    setBasemapReady(false);
-    const container = mapContainerRef.current;
-    if (!container) return;
-    let cancelled = false;
-    let stopWatch: (() => void) | null = null;
-    /* The one failure path for this mount — the runtime's
-       fatal-error callback and the stall watchdog both land here,
-       via the shared control: a pre-load failure destroys the
-       mount and remounts on the backoff ladder (a hung style
-       request never recovers by waiting, only by starting over);
-       a spent ladder shows the static fallback, and a failure
-       after the basemap arrived leaves the live map mounted. This
-       mount must re-earn "loaded": a remount (retry, or the
-       ledger changing under a live map) starts unproven again —
-       the control is created fresh per effect run for exactly
-       that. */
-    const failure = createMapMountFailureControl({
-      retryCountRef: mapRetryCountRef,
-      isCancelled: () => cancelled,
-      destroyMount: () => {
-        /* Pending withLiveMap waiters belonged to this mount; the
-           remount's own calls re-register what it still needs. */
-        cancelMapWaitersRef.current();
-        destroyLiveMap();
-      },
-      remount: () => setMapAttempt((n) => n + 1),
-      giveUp: (reason) => {
-        setMapFailureReason(reason ?? null);
-        setMapFailed(true);
-      },
-    });
-    const failMap = (reason?: string) => {
-      stopWatch?.();
-      failure.fail(reason);
-    };
-    void (async () => {
-      const ok = await loadHatchMaps();
-      if (!ok || cancelled) {
-        failMap(MAP_FAIL_NO_RUNTIME);
-        return;
-      }
-      const rows = mappable.map((m) => {
-        const el = rowRefs.current[mappableIndex.get(m.id) ?? -1];
-        /* Index-aligned placeholder (see the mount comment): a
-           row that is not rendered — the 路線 variant renders the
-           line ledger instead — must not abort the mount. */
-        return el ?? document.createElement("div");
-      });
-      if (cancelled) return;
+  const buildMapOverlays = () => {
       /* The fill: real boundary polygons where a shape is known (stored
          on the row or in the boundary data), and a circle at the
          representative point only for municipalities without one. */
-      const overlays = [];
+      const overlays: MapOverlay[] = [];
       /* Unvisited boundaries, line-only: every municipality in the
          nationwide boundary data (1747) that is NOT in the
          ledger gets its border drawn, so the reader can see where
          the not-yet-visited places are instead of guessing from
          blank basemap. At mount time only the prefectures loaded
-         so far contribute; refreshNationwideBoundarySources keeps
+         so far contribute; the guarded installer keeps
          the layer complete as the background loads land. No fill —
          only a line, so it reads
          as "not visited" next to the dark-green visited fills and
@@ -4651,7 +4835,7 @@ function VisitedMapSection({
          read the ward parts from here, never from a ledger row. */
       const designatedGeometries = designatedBoundaryGeometries();
       const unvisitedFeatures = buildUnvisitedAreaFeatures(visitedKeys);
-      if (unvisitedFeatures.length > 0) {
+      {
         overlays.push({
           id: "unvisited-areas",
           data: {
@@ -4677,7 +4861,7 @@ function VisitedMapSection({
           ],
         });
       }
-      if (shaped.length > 0) {
+      {
         overlays.push({
           id: "visited-areas",
           data: {
@@ -4839,7 +5023,7 @@ function VisitedMapSection({
          intercept a tap either. */
       const { visited: visitedWardFeatures, unvisited: unvisitedWardFeatures } =
         buildWardLineFeatures(visitedKeys);
-      if (unvisitedWardFeatures.length > 0) {
+      {
         overlays.push({
           id: "designated-city-wards-unvisited",
           data: {
@@ -4856,7 +5040,7 @@ function VisitedMapSection({
           ],
         });
       }
-      if (visitedWardFeatures.length > 0) {
+      {
         overlays.push({
           id: "designated-city-wards-visited",
           data: {
@@ -4887,7 +5071,7 @@ function VisitedMapSection({
           ],
         });
       }
-      if (circled.length > 0) {
+      {
         overlays.push({
           id: "visited-fill",
           data: {
@@ -4942,58 +5126,9 @@ function VisitedMapSection({
          dedicated hit layers (visited-areas-hit / visited-fill-hit),
          so the lines never intercept a municipality tap. */
       if (riddenLinesOverlay) {
-        overlays.push(riddenLinesOverlay);
-      }
-      /* Unridden lines, the 路線 tab's ghost (tab split, subtask
-         1439): each formal line's unridden remainder, edge by
-         edge (subtask 1456 — a partially painted line keeps
-         exactly its unridden stretches as the underlay), in its
-         own color at a whisper of the ridden lines' strength,
-         BELOW them in the paint order. The focused line's
-         remainder at midway strength (subtask 1589) rides its
-         OWN source since subtask 1635, filled by a focus call
-         with the service's own remainder legs — it no longer
-         rides along here, and a focus call trims the focused
-         remainder's stretches out of the ghost's source data
-         meanwhile (see setUnriddenRemainderFocus).
-         The layer rides along on every mount, but its
-         visibility starts at "none": the variant paint applied
-         right after the mount (and on every tab switch) shows
-         it only on the 路線 tab.
-         The bake is gated on the result still belonging to THIS
-         render's ledger (review round 3, finding 1 — the same
-         condition the late-join paths use): a remount that finds
-         a ghost computed for an older coverage leaves the layer
-         out, and the data effect joins the current one when the
-         worker's answer lands. */
-      if (
-        unriddenGhost &&
-        unriddenGhost.coverageKey === lineCoverageKey &&
-        unriddenLineFeatures.length > 0
-      ) {
         overlays.push({
-          id: "unridden-lines",
-          data: {
-            type: "FeatureCollection",
-            features: unriddenLineFeatures,
-          },
-          layers: [
-            {
-              id: "unridden-lines-ghost",
-              type: "line",
-              source: "unridden-lines",
-              layout: {
-                "line-cap": "round",
-                "line-join": "round",
-                visibility: "none",
-              },
-              paint: {
-                "line-color": ["get", "color"],
-                "line-width": 1.6,
-                "line-opacity": 0.25,
-              },
-            },
-          ],
+          ...riddenLinesOverlay,
+          data: { ...riddenLinesOverlay.data, features: drawableRailFeatures(riddenLinesOverlay.data.features) },
         });
       }
       /* Prefecture borders (boundary hierarchy, 2026-11-22): the
@@ -5009,8 +5144,7 @@ function VisitedMapSection({
          width 1.2 / opacity 0.65 at zoom 6 and below (where they
          are the ONLY borders drawn), ramping to 2.2 / 0.85 at
          zoom 10. Never in the tap hit-test set. */
-      const prefectureBorderLines = getPrefectureBorderLines();
-      if (prefectureBorderLines.length > 0) {
+      {
         overlays.push({
           id: "prefecture-borders",
           data: {
@@ -5083,6 +5217,142 @@ function VisitedMapSection({
             ? OVERLAY_PAINT_ORDER.length
             : OVERLAY_PAINT_ORDER.indexOf(b.id)),
       );
+      return overlays;
+  };
+  const buildMapOverlaysRef = useRef(buildMapOverlays);
+  buildMapOverlaysRef.current = buildMapOverlays;
+  const syncMapPadding = (map: MapLibreLike) => {
+    const canvas = mapContainerRef.current;
+    const right = mapPanelWidthPx(canvas);
+    const bottom = mapSheetHeightPx(canvas?.closest<HTMLElement>(".map-stage") ?? null);
+    const current = map.getPadding?.();
+    if (current && current.right === right && current.bottom === bottom) return;
+    map.setPadding?.({ top: 0, left: 0, right, bottom });
+  };
+  useEffect(() => {
+    const map = liveMapRef.current;
+    const canvas = mapContainerRef.current;
+    if (!map || !canvas || !mapReady) return;
+    syncMapPadding(map);
+    const observer = new ResizeObserver(() => syncMapPadding(map));
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [mapReady, sheetLevel]);
+
+  const syncMapOverlays = (map: MapLibreLike) => {
+    // The runtime owns only the basemap. This is the sole installer of
+    // record overlays, including when their data lands after the style.
+    const overlays = buildMapOverlaysRef.current();
+    if (!overlays.some((overlay) => overlay.id === "visited-lines")) {
+      map.getSource("visited-lines")?.setData(EMPTY_FOCUS_DATA);
+    }
+    for (const [index, overlay] of overlays.entries()) {
+      const source = map.getSource(overlay.id);
+      if (source) source.setData(overlay.data);
+      else map.addSource(overlay.id, { type: "geojson", data: overlay.data });
+      for (const layer of overlay.layers) {
+        if (map.getLayer(layer.id)) continue;
+        const before = overlays.slice(index + 1).flatMap((next) => next.layers)
+          .find((next) => map.getLayer(next.id))?.id;
+        map.addLayer(layer, before ?? (map.getLayer("insert-here") ? "insert-here" : undefined));
+      }
+    }
+  };
+
+  /* Mount the interactive map once the priority boundary set has
+     settled (boundarySettled — until then the static preview
+     covers the pane). The mount does NOT wait for the municipality
+     ledger's rows: they only feed the runtime's row-selection
+     sync, and on the 路線 tab — or for a reader whose only
+     records are rides — they do not exist at all, yet the map
+     must still come up (integrated review round 1, high: the
+     mount used to abort silently when the rows were short, and
+     the pane sat on ライブ地図を読み込み中 forever). Missing
+     rows are padded with detached placeholders so the runtime's
+     index alignment (rows[i] ↔ places[i]) survives; a detached
+     element's class toggles, listeners and scrollIntoView are
+     harmless no-ops. No numbered pins
+     are drawn: zoomed out they piled up over the Kanto cluster and
+     buried the painted fills, which are the actual collection. Places
+     still register with the runtime (it frames the initial camera on
+     them) via markers that render nothing. Selection runs both ways
+     without pins: a ledger row tap flies the map to the shape, and a
+     tap on a painted shape highlights it and scrolls the ledger to
+     its row (see ensureFocusListeners). When the runtime cannot run,
+     the stored static map of the same municipalities takes its
+     place. The mount also waits for showMapPane (shouldMountLiveMap):
+     the container it mounts into only renders under that condition,
+     so a mount attempted before it — boundary data settled while
+     the only record, an unlinked ride, was still in flight — found
+     no container and never retried when the frame appeared
+     (integrated review round 2, high). The mount carries the
+     スポット tab's dots too (unification, subtask 1460): the
+     filtered spot points ride along as one more overlay, hero on
+     the スポット tab and hidden on the record tabs by the variant
+     paint — one mount, one basemap load, for all three tabs. On
+     the スポット tab the mount passes the old spot map's
+     whole-country initial camera (an explicit center also skips
+     the runtime's place-fit); the spots framing effect below
+     owns the first fit from there. */
+  useEffect(() => {
+    if (!shouldMountLiveMap(mapFailed, boundarySettled, showMapPane)) {
+      /* No mount here: drop any live instance instead of leaving
+         it attached to a removed container (review round 1,
+         finding 1 — the empty record state used to keep the
+         instance while its DOM went away, and the next スポット
+         visit made a second one). */
+      destroyLiveMap();
+      return;
+    }
+    setBasemapReady(false);
+    const container = mapContainerRef.current;
+    if (!container) return;
+    let cancelled = false;
+    let stopWatch: (() => void) | null = null;
+    /* The one failure path for this mount — the runtime's
+       fatal-error callback and the stall watchdog both land here,
+       via the shared control: a pre-load failure destroys the
+       mount and remounts on the backoff ladder (a hung style
+       request never recovers by waiting, only by starting over);
+       a spent ladder shows the static fallback, and a failure
+       after the basemap arrived leaves the live map mounted. This
+       mount must re-earn "loaded": a remount (retry, or the
+       ledger changing under a live map) starts unproven again —
+       the control is created fresh per effect run for exactly
+       that. */
+    const failure = createMapMountFailureControl({
+      retryCountRef: mapRetryCountRef,
+      isCancelled: () => cancelled,
+      destroyMount: () => {
+        /* Pending withLiveMap waiters belonged to this mount; the
+           remount's own calls re-register what it still needs. */
+        cancelMapWaitersRef.current();
+        destroyLiveMap();
+      },
+      remount: () => setMapAttempt((n) => n + 1),
+      giveUp: (reason) => {
+        setMapFailureReason(reason ?? null);
+        setMapFailed(true);
+      },
+    });
+    const failMap = (reason?: string) => {
+      stopWatch?.();
+      failure.fail(reason);
+    };
+    void (async () => {
+      const ok = await loadHatchMaps();
+      if (!ok || cancelled) {
+        failMap(MAP_FAIL_NO_RUNTIME);
+        return;
+      }
+      const rows = mappable.map((m) => {
+        const el = rowRefs.current[mappableIndex.get(m.id) ?? -1];
+        /* Index-aligned placeholder (see the mount comment): a
+           row that is not rendered — the 路線 variant renders the
+           line ledger instead — must not abort the mount. */
+        return el ?? document.createElement("div");
+      });
+      if (cancelled) return;
       /* A remount replaces the previous map in this container —
          destroy it first so no detached instance keeps running
          (unification, subtask 1460: the container itself can be a
@@ -5120,10 +5390,7 @@ function VisitedMapSection({
              owns the first fit from there. Only at mount time:
              tab switches never remount, so the record tabs'
              place-fit is untouched. */
-          ...(variantRef.current === "spots"
-            ? spotsInitialCamera(container.clientWidth)
-            : {}),
-          ...(overlays.length > 0 ? { overlays } : {}),
+          ...spotsInitialCamera(visibleMapWidth(container)),
         },
         failMap,
       );
@@ -5136,6 +5403,9 @@ function VisitedMapSection({
           /* The live map for the spots sync + framing effect
              below (unification, subtask 1460). */
           liveMapRef.current = map;
+          syncMapPadding(map);
+          syncMapOverlays(map);
+
           try {
             ensureFocusListenersRef.current(map);
           } catch {
@@ -5224,7 +5494,7 @@ function VisitedMapSection({
              ready (a boundary refresh that raced the mount, most
              often) is applied to it now, with the latest data. */
           flushMapWaitersRef.current();
-        });
+        }, { requireStyle: true });
         /* Stall watchdog: if the basemap never arrives (a hung style
            request on a flaky connection fires neither load nor error,
            so onUnavailable never runs), the failure path remounts on
@@ -5254,146 +5524,28 @@ function VisitedMapSection({
          running (review round 1, finding 1). */
       destroyLiveMap();
     };
-    // mapAttempt is the automatic-retry nonce: a retry, the
-    // record-data watch below, and the stale-flag consumption on
-    // record-tab entry all bump it to rebuild. boundarySettled
-    // gates the first mount on the priority boundary set; later
-    // boundary arrivals do NOT remount (the refresh effect below
-    // updates the nationwide sources in place). showMapPane is
-    // a gate of the mount itself (see shouldMountLiveMap): when it
-    // flips after the boundary set settled — the first ride record
-    // arriving, or the first spot points on the スポット tab — the
-    // mount must run then, not sit on the earlier no-container
-    // pass. placesKey / riddenLinesKey are deliberately NOT
-    // dependencies here (review round 2, finding 5): the
-    // record-data watch below owns them, so a data arrival never
-    // re-runs this effect — and its cleanup never destroys the
-    // map the reader is using. Refs, index, shaped and circled
-    // are derived from those.
+    // Only the basemap lifecycle owns mounting. Record data and mode paint
+    // are synchronized against the live style below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapFailed, mapAttempt, boundarySettled, showMapPane]);
 
-  /* Record-data arrivals, watched on their own (review round 2,
-     finding 5): a record-data arrival while the スポット tab is
-     showing must not rebuild the map the reader is using
-     (review round 1, finding 5) — but the old code decided that
-     inside the mount effect, and React runs the previous run's
-     cleanup first, so the map was destroyed before the new run
-     could decide to skip. The decision now lives here, watching
-     only placesKey / riddenLinesKey: a record-only arrival on
-     the スポット tab marks the data stale and rebuilds on the
-     next record-tab entry instead, and any other record-data
-     change bumps the retry nonce so the mount effect rebuilds.
-     The mount effect no longer watches these keys at all, so a
-     data arrival never runs its cleanup. This effect is declared
-     after the mount effect, so the mount's first run has already
-     established lastMountKeysRef when this first runs. */
   useEffect(() => {
-    const nextKeys: MapMountKeys = {
-      placesKey,
-      riddenLinesKey,
-      mapAttempt,
-      mapFailed,
-      boundarySettled,
-      showMapPane,
-    };
-    const decision = decideSpotDataRemount(
-      lastMountKeysRef.current,
-      nextKeys,
-      variantRef.current,
-      mapHandleRef.current?.getMap() != null,
-    );
-    if (decision === "none") return;
-    lastMountKeysRef.current = nextKeys;
-    setMapAttempt((n) => n + 1);
-    // placesKey captures the municipality set plus each one's
-    // shape availability; riddenLinesKey captures the path ranges
-    // and styles the overlay paints.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [placesKey, riddenLinesKey]);
-
-  /* Background boundary arrivals grow the nationwide sources
-     (unvisited outlines, unvisited ward lines, prefecture
-     borders) in place — no remount, so the camera and the
-     visited shapes stay put while the rest of the country fills
-     in behind them. */
-  useEffect(() => {
-    if (boundaryVersion === 0 || !boundarySettled) return;
+    if (!mapReady) return;
     withLiveMapRef.current((map) => {
-      try {
-        refreshNationwideBoundarySources(map, municipalitiesRef.current);
-      } catch {
-        /* a half-torn-down map may refuse; the next mount rebuilds */
-      }
+      syncMapOverlays(map);
+      applyVariantPaint(map, variantRef.current);
     });
-  }, [boundaryVersion, boundarySettled]);
+  }, [mapReady, placesKey, riddenLinesKey, boundaryVersion]);
 
-  /* Tab split (subtask 1439) and unification (subtask 1460): a
-     switch between the map tabs changes ONLY the variant — the
-     section, the map, and every loaded dataset stay exactly
-     where they are, and the hero / ghost paint is re-applied to
-     the live layers. The mount applies the same paint for its
-     own variant, so this effect's first run (mount-time variant)
-     is a repeat. The switch also swaps the tab's camera and tap
-     ownership: entering a record tab from the スポット tab
-     re-frames to that tab's default (the municipality the
-     reader is in, or the nearest recorded line on the 路線 tab
-     — subtask 1483; the fresh mount used to do that), entering
-     the スポット tab hands
-     the camera to the spots framing effect below and clears any
-     record focus (its ledger is not rendered there), and the
-     nearest-spot ring is cleared off the スポット tab. Between
-     the two record tabs the camera stays put, as before. The
-     map is re-measured too: at xl the record tabs lay the pane
-     out inside the grid while the スポット tab keeps it full
-     width, so the container's size changes with the variant. */
+  // Mode switching applies paint and visibility to the installed layers.
   useEffect(() => {
-    /* This callback closes over the variant of THIS run. A style
-       wait can outlive a second switch, and the held variant
-       would then paint the wrong tab — a スポット paint landing
-       on the 路線 tab shows the hero spot dots there (review
-       round 2, finding 7). The guard drops the waiter when the
-       reader has already left this variant; the new tab's own
-       run re-issues the paint, the resize, and the ring clear. */
     withLiveMapRef.current((map) => {
-      try {
-        map.resize();
-      } catch {
-        /* a half-torn-down map may refuse; the mount sizes it */
+      applyVariantPaint(map, variant, window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 200);
+      if (map.getLayer("list-nearest-circle")) {
+        map.setLayoutProperty("list-nearest-circle", "visibility", variant === "spots" ? "visible" : "none");
       }
-      try {
-        applyVariantPaint(map, variant, window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 200);
-      } catch {
-        /* a half-torn-down map may refuse; the next mount
-           applies the then-current variant itself */
-      }
-      if (variant === "spots") {
-        map.getSource("list-spot-points")?.setData(pointsFeatureCollection(filteredSpotsRef.current));
-      } else {
-        /* The nearest-spot ring belongs to the スポット tab
-           alone; leaving it would strand a green ring over the
-           record map with no spot framing to explain it. */
-        try {
-          map
-            .getSource("list-nearest")
-            ?.setData({ type: "FeatureCollection", features: [] });
-        } catch {
-          /* the ring is a cue only */
-        }
-      }
-      /* No framing happens here (v89 review round 1,
-         finding 3): the auto-fit effect above is the single
-         entry point for the record tabs' initial camera, and
-         it spends a tab's shot only once the map is live and
-         the ledgers it needs have landed. This effect used to
-         frame a spots → record switch itself when the map was
-         already live — a second entry that never checked the
-         ridden-lines ledger, so a slow ledger let the initial
-         framing settle on an empty one. */
-      /* Dropping this waiter leaves the tab's auto-fit shot
-         unconsumed, so the auto-fit effect still frames when
-         the map becomes ready — nothing is lost, only deferred. */
-    }, { when: () => variantRef.current === variant });
+      if (variant === "spots" && !spotLocRef.current && !spotSelection) resetSpotsCamera(map);
+    }, { when: () => variantRef.current === variant, requireStyle: true });
   }, [variant]);
 
   /* Entering the 路線 tab opens its list: the list is that tab's
@@ -5489,6 +5641,7 @@ function VisitedMapSection({
        time. Typical shape: () => variantRef.current === "spots"
        for work that belongs to one tab. */
     when?: () => boolean;
+    requireStyle?: boolean;
   };
   const withLiveMap = (
     fn: (map: MapLibreLike) => void,
@@ -5541,7 +5694,7 @@ function VisitedMapSection({
           styleWaitArmed = true;
           const run = () => runFn(map);
           map.once("load", run);
-          waiter.timer = setTimeout(run, 2000);
+          if (!options?.requireStyle) waiter.timer = setTimeout(run, 2000);
         }
         return;
       }
@@ -6977,7 +7130,7 @@ function VisitedMapSection({
   useEffect(() => {
     if (variant !== "diary") return;
     withLiveMapRef.current(
-      (map) => fitDiary(map, diary.items, diary.focus, 48 + mapSheetHeightPx()),
+      (map) => fitDiary(map, diary.items, diary.focus, 48),
       { when: () => variantRef.current === "diary" },
     );
   }, [variant, mapReady, diary.items, diary.focus, fullscreen]);
@@ -7013,7 +7166,8 @@ function VisitedMapSection({
         const canvas = mapContainerRef.current;
         if (!canvas || !map.unproject) return;
         const visibleHeight = Math.max(0, canvas.clientHeight - mapSheetHeightPx());
-        const corners = [[0, 0], [canvas.clientWidth, 0], [0, visibleHeight], [canvas.clientWidth, visibleHeight]]
+        const visibleWidth = visibleMapWidth(canvas);
+        const corners = [[0, 0], [visibleWidth, 0], [0, visibleHeight], [visibleWidth, visibleHeight]]
           .map(([x, y]) => map.unproject!([x!, y!]));
         const west = Math.min(...corners.map((corner) => corner.lng));
         const east = Math.max(...corners.map((corner) => corner.lng));
@@ -7021,9 +7175,9 @@ function VisitedMapSection({
         const north = Math.max(...corners.map((corner) => corner.lat));
         const project = (map.getBearing?.() || map.getPitch?.()) && map.project ? map.project.bind(map) : undefined;
         setNearbyUnridden(unriddenLineGroups.reduce((count, group) => count + group.lines.filter(({ key }) => {
-          const track = (RIDDEN_LINE_GEOMETRIES as unknown as LineGeometryMap)[key];
+          const track = drawableRailLines[key];
           return track && trackIntersectsViewport(track.geometry, west, south, east, north) &&
-            (!project || trackIntersectsViewport(track.geometry, 0, 0, canvas.clientWidth, visibleHeight, project));
+            (!project || trackIntersectsViewport(track.geometry, 0, 0, visibleWidth, visibleHeight, project));
         }).length, 0));
       });
     };
@@ -7230,7 +7384,7 @@ function VisitedMapSection({
                     href="https://www.facebook.com/maps/attribution_terms"
                     target="_blank"
                     rel="noopener"
-                    className="pointer-events-auto absolute bottom-0 right-0 bg-[var(--bg)] px-1 text-[10px]"
+                    className="map-stage-attribution pointer-events-auto absolute bg-[var(--bg)] px-1 text-[10px]"
 
                   >
                     © OpenStreetMap contributors, Map Data Legal Notices

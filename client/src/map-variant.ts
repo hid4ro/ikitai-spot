@@ -27,7 +27,7 @@ import {
   type RideState,
   type RiddenServiceLink,
 } from "../../shared/service-master";
-import type { GeoJsonLineGeometry } from "./geojson";
+import { drawableRailFeatures, type GeoJsonLineGeometry } from "./geojson";
 
 /* Which map tab the shared map is showing: the spot list's tab,
    the municipality ledger's tab, or the ridden lines' tab. The
@@ -392,7 +392,7 @@ export function ensureUnriddenLineGhost(
   features: readonly UnriddenLineFeature[],
   variant?: RecordMapVariant,
 ): void {
-  const data = { type: "FeatureCollection", features };
+  const data = { type: "FeatureCollection", features: drawableRailFeatures(features) };
   const source = map.getSource(UNRIDDEN_LINES_SOURCE_ID);
   if (source) {
     source.setData(data);

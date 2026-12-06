@@ -11,3 +11,37 @@ export type GeoJsonLineGeometry = {
   type: "MultiLineString";
   coordinates: number[][][];
 };
+
+type RailGeometry = GeoJsonLineGeometry | { type: "LineString"; coordinates: number[][] };
+
+// The bundled Japan rail data includes broken ordinates such as [139, 0]
+// and [10, 35]. Break the line at those points without joining the gap or
+// moving any of its valid vertices. This is independent of the viewport.
+export function drawableRailGeometry(geometry: RailGeometry): RailGeometry {
+  const paths = geometry.type === "LineString" ? [geometry.coordinates] : geometry.coordinates;
+  const valid = ([lng = NaN, lat = NaN]: number[]) =>
+    lng >= 120 && lng <= 155 && lat >= 15 && lat <= 50;
+  if (paths.every((path) => path.every(valid))) return geometry;
+  const coordinates: number[][][] = [];
+  for (const path of paths) {
+    let run: number[][] = [];
+    for (const point of path) {
+      if (valid(point)) run.push(point);
+      else {
+        if (run.length >= 2) coordinates.push(run);
+        run = [];
+      }
+    }
+    if (run.length >= 2) coordinates.push(run);
+  }
+  return { type: "MultiLineString", coordinates };
+}
+
+export function drawableRailFeatures<Feature extends { geometry: RailGeometry }>(
+  features: readonly Feature[],
+) {
+  return features.map((feature) => ({
+    ...feature,
+    geometry: drawableRailGeometry(feature.geometry),
+  }));
+}

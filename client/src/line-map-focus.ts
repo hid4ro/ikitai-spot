@@ -1,3 +1,4 @@
+import { drawableRailFeatures } from "./geojson";
 /* The ridden-line focus paint: the functions that feed the
    focus sources (visited-line-focus and unridden-lines-focus)
    and switch the normal line layers out while a line is
@@ -230,9 +231,9 @@ export function setUnriddenRemainderFocus(
        paint-unified service (山手線) keeps its representative
        color on the remainder too, so the focused loop reads
        as one line at both strengths. */
-    features: legs.map((leg) =>
+    features: drawableRailFeatures(legs.map((leg) =>
       remainderLegFeature(serviceId ?? null, leg, RIDDEN_LINE_GEOMETRIES),
-    ),
+    )),
   });
   if (
     ghost &&
@@ -251,7 +252,7 @@ export function setUnriddenRemainderFocus(
        re-applies the current focus right after landing. */
     map.getSource(UNRIDDEN_LINES_SOURCE_ID)?.setData({
       type: "FeatureCollection",
-      features:
+      features: drawableRailFeatures(
         active && ghost.spans.length > 0
           ? trimUnriddenGhostFeatures(
               ghost.features,
@@ -260,6 +261,7 @@ export function setUnriddenRemainderFocus(
               ghost.spans,
             )
           : ghost.features,
+      ),
     });
   }
   /* The ghost layer carries no filter: the exclusion lives in
@@ -452,9 +454,9 @@ export function setFocusSection(
        paint-unified service (山手線) highlights in its
        representative color throughout, not per formal line —
        the highlight is the service's identity cue. */
-    features: legs.map((leg) =>
+    features: drawableRailFeatures(legs.map((leg) =>
       focusSectionFeature(serviceId, leg, RIDDEN_LINE_GEOMETRIES),
-    ),
+    )),
   });
 }
 
