@@ -14,14 +14,27 @@ export type GeoJsonLineGeometry = {
 
 type RailGeometry = GeoJsonLineGeometry | { type: "LineString"; coordinates: number[][] };
 
+/* Readonly variant: line-geometry.ts builds leg features with readonly
+   coordinate tuples (readonly [number, number][]), and those features flow
+   into drawableRailFeatures. This function only reads coordinates, so it
+   accepts the readonly form too; the result keeps the mutable RailGeometry
+   shape, which callers rely on (e.g. pushing station endpoints into the
+   returned coordinates). */
+export type ReadonlyRailGeometry =
+  | { type: "MultiLineString"; coordinates: readonly (readonly (readonly number[])[])[] }
+  | { type: "LineString"; coordinates: readonly (readonly number[])[] };
+
 // The bundled Japan rail data includes broken ordinates such as [139, 0]
 // and [10, 35]. Break the line at those points without joining the gap or
 // moving any of its valid vertices. This is independent of the viewport.
-export function drawableRailGeometry(geometry: RailGeometry): RailGeometry {
-  const paths = geometry.type === "LineString" ? [geometry.coordinates] : geometry.coordinates;
+export function drawableRailGeometry(geometry: RailGeometry | ReadonlyRailGeometry): RailGeometry {
+  // Read-only use of the input: coordinates are never mutated here, so the
+  // readonly form can be viewed through the mutable shape.
+  const source = geometry as RailGeometry;
+  const paths = source.type === "LineString" ? [source.coordinates] : source.coordinates;
   const valid = ([lng = NaN, lat = NaN]: number[]) =>
     lng >= 120 && lng <= 155 && lat >= 15 && lat <= 50;
-  if (paths.every((path) => path.every(valid))) return geometry;
+  if (paths.every((path) => path.every(valid))) return source;
   const coordinates: number[][][] = [];
   for (const path of paths) {
     let run: number[][] = [];
@@ -37,7 +50,7 @@ export function drawableRailGeometry(geometry: RailGeometry): RailGeometry {
   return { type: "MultiLineString", coordinates };
 }
 
-export function drawableRailFeatures<Feature extends { geometry: RailGeometry }>(
+export function drawableRailFeatures<Feature extends { geometry: RailGeometry | ReadonlyRailGeometry }>(
   features: readonly Feature[],
 ) {
   return features.map((feature) => ({
