@@ -143,3 +143,10 @@ test("the offline staging pass keeps original coordinates and can be rerun witho
   const gap={kind:"gap",start:"2026-01-10T07:15:00+09:00",end:"2026-01-10T07:20:00+09:00"};
   expect(stageDiaryTransit({...day,items:[move,gap]},{anchors:{}}).items?.[0]).toEqual(move);
 });
+
+test("same-name stations need a unique geographic or line match", async () => {
+  const {resolveHomonymousStations}=await import("./diary-evidence");
+  const entries=[{id:"a",name:"同名"},{id:"b",name:"同名"},{id:"c",name:"別名"}];
+  expect(resolveHomonymousStations(entries,()=>false).map(s=>s.id)).toEqual(["c"]);
+  expect(resolveHomonymousStations(entries,s=>s.id==="b").map(s=>s.id)).toEqual(["b","c"]);
+});

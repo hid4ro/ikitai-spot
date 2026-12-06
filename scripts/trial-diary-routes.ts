@@ -2,7 +2,7 @@ import { serviceIsLoop } from "../shared/service-master";
 import { DIARY_RAIL_SERVICES, diaryRailStations } from "../shared/diary-rail-master";
 import { diaryTransitGeometry } from "../client/src/diary-transit";
 import { haversineKm, type LngLat } from "../client/src/line-geometry";
-import { selectDiaryEvidence, type ContextEvidence } from "./diary-evidence";
+import { resolveHomonymousStations, selectDiaryEvidence, type ContextEvidence } from "./diary-evidence";
 
 type Row = { id: string; start: number; end: number; kind: "move" | "stay" | "gap"; text: string;
   from?: string; to?: string; displayKm?: number };
@@ -85,12 +85,14 @@ function endpointObservation(rows: Row[], row: Row, side: "from" | "to") {
 }
 
 function endpointCandidates(text: string, side: "from" | "to", anchor?: Anchor,
-  observation?: ReturnType<typeof endpointObservation>, context: ContextEvidence[] = []) {
+  observation?: ReturnType<typeof endpointObservation>, context: ContextEvidence[] = [],
+  namedLineIds: string[] = []) {
   const precise=anchor?.precision==="fix" || anchor?.precision==="address";
   const distance=(station: typeof stations[number])=>anchor ? haversineKm(anchor.point,[station.lng,station.lat]):0;
   const places=(names:string[])=>stations.filter(s=>names.includes(s.name));
   const pick=(source:string, entries:typeof stations)=>({source,
-    entries: entries.filter(s=>!anchor || distance(s)<=(precise ? 0.8 : 3))
+    entries: resolveHomonymousStations(entries.filter(s=>!anchor || distance(s)<=(precise ? 0.8 : 3)),
+      station=>network.some(n=>namedLineIds.includes(n.service.id) && n.stations.some(s=>s.id===station.id)))
       .map(station=>({station,km: precise ? distance(station) : 0})),
   });
   const explicit=namedStations(text);
@@ -117,11 +119,11 @@ function endpointCandidates(text: string, side: "from" | "to", anchor?: Anchor,
 function candidates(from: string, to: string, fromAnchor: Anchor | undefined, toAnchor: Anchor | undefined,
   minutes: number, observedKm: number, routeText: string, fromObservation?: ReturnType<typeof endpointObservation>,
   toObservation?: ReturnType<typeof endpointObservation>, context: ContextEvidence[] = []) {
-  const fromCandidates=endpointCandidates(from,"from",fromAnchor,fromObservation,context);
-  const toCandidates=endpointCandidates(to,"to",toAnchor,toObservation,context);
-  const starts=fromCandidates.entries, ends=toCandidates.entries;
   const markdownLines=network.filter(({service})=>[service.displayName,...service.ledgerNames]
     .some(name=>routeText.includes(name))).map(n=>n.service.id);
+  const fromCandidates=endpointCandidates(from,"from",fromAnchor,fromObservation,context,markdownLines);
+  const toCandidates=endpointCandidates(to,"to",toAnchor,toObservation,context,markdownLines);
+  const starts=fromCandidates.entries, ends=toCandidates.entries;
   const fixedStations=namedStations(routeText).map(station=>station.name);
   const routeMinutes=(km:number, transfers:number)=>km/40*60+transfers*5;
   const containsOrdered=(path:string[], ordered:string[])=>{

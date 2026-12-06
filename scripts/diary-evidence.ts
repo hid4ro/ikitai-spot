@@ -38,3 +38,17 @@ export function selectDiaryEvidence(
   });
   return selected.filter(item=>item.kind!=="pattern" || (history.get(signature(item))?.size??0)>=3);
 }
+
+export function resolveHomonymousStations<T extends {name:string}>(stations: T[], onNamedLine: (station:T)=>boolean) {
+  const grouped = new Map<string,T[]>();
+  for (const station of stations) {
+    const sameName=grouped.get(station.name)??[];
+    sameName.push(station);
+    grouped.set(station.name,sameName);
+  }
+  return [...grouped.values()].flatMap(group=>{
+    if(group.length===1) return group;
+    const onLine=group.filter(onNamedLine);
+    return onLine.length===1 ? onLine : [];
+  });
+}
