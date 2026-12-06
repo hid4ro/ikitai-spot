@@ -36,11 +36,17 @@ test("touring totals use the bike segments and the stays between them", () => {
 });
 
 test("diary layer switching hides and restores the other overlays", () => {
-  const visibility = (variant: "diary" | "spots" | "municipalities") =>
-    variantPaintOps(variant).layout.find(({ layer }) => layer === "visited-areas-fill")?.value;
-  expect(visibility("diary")).toBe("none");
-  expect(visibility("spots")).toBe("visible");
-  expect(visibility("municipalities")).toBe("visible");
+  const visibility = (variant: "diary" | "spots" | "municipalities", layer: string) =>
+    variantPaintOps(variant).layout.find(op => op.layer === layer && op.name === "visibility")?.value;
+  expect(visibility("diary", "visited-areas-fill")).toBe("none");
+  expect(visibility("spots", "visited-areas-fill")).toBe("visible");
+  expect(visibility("municipalities", "visited-areas-fill")).toBe("visible");
+  expect(visibility("diary", "visited-areas-outline")).toBe("visible");
+  expect(visibility("municipalities", "visited-areas-outline")).toBe("visible");
+  expect(visibility("diary", "unvisited-areas-outline")).not.toBe("none");
+  const outlineOpacity = (variant: "diary" | "municipalities") =>
+    variantPaintOps(variant).paint.find(op => op.layer === "visited-areas-outline" && op.name === "line-opacity")?.value;
+  expect(outlineOpacity("diary")).toEqual(outlineOpacity("municipalities"));
 });
 
 test("a Markdown-only diary preserves its timeline and hides address annotations", () => {
