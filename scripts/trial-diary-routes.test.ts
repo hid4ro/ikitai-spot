@@ -21,7 +21,7 @@ test("parses overnight times and preserves excluded movement rows without counti
 });
 
 test("800 m endpoint filter and time screening abstain when there is no compatible route", () => {
-  const result = runTrial(markdown,{anchors:{"07:00.to":{point:[140,36],source:"fixture"}}});
+  const result = runTrial(markdown,{anchors:{"07:00.to":{point:[140,36],source:"fixture",precision:"fix"}}});
   expect(result.results[0]?.ends).toEqual([]);
   expect(result.results[0]?.confidence).toBe("unknown");
   const short = runTrial(markdown.replace("07:42","07:01"),{anchors:{}});
@@ -56,7 +56,33 @@ test("an adjacent station stay can anchor missing endpoints, but a gap or far fi
   expect(result.results[0]?.endpointObservations.to?.row).toBe("07:43");
   const gap = sample.replace("- 07:43", "- 07:42〜07:43 記録なし\n- 07:43");
   expect(runTrial(gap,{anchors:{}}).results[0]?.ends).toEqual([]);
-  const far = runTrial(sample,{anchors:{"07:00.to":{point:[140,36],source:"fix"}}});
-  expect(far.results[0]?.endpointObservations.to).toBeUndefined();
+  const far = runTrial(sample,{anchors:{"07:00.to":{point:[140,36],source:"fix",precision:"fix"}}});
+  expect(far.results[0]?.ends).toEqual([]);
   expect(far.results[0]?.selected).toBeNull();
+});
+
+test("written endpoints and adjacent station stays take precedence over coarse coordinates", () => {
+  const sample = markdown.replace("→ 新宿駅","→ 到着地").replace("07:43〜08:00","07:53〜08:00");
+  const result = runTrial(sample,{anchors:{
+    "07:00.from":{point:[140,36],source:"coarse"},
+    "07:00.to":{point:[139.71,35.69],source:"coarse"},
+  }});
+  expect(result.results[0]?.endpointSources).toEqual({from:"endpoint-station",to:"adjacent-stay"});
+  expect(result.results[0]?.selected?.legs[0]).toMatchObject({from:"府中",to:"新宿"});
+});
+
+test("a named station district remains distinct from a prior station stay", () => {
+  const sample = markdown.replace("- 07:00","- 06:45〜06:56 新宿駅に滞在\n- 07:00")
+    .replace("府中駅 → 新宿駅","東京都渋谷区笹塚１丁目５０−１６ → 到着地");
+  const result=runTrial(sample,{anchors:{}});
+  expect(result.results[0]?.starts).toEqual(["笹塚"]);
+  expect(result.results[0]?.endpointObservations.from?.station).toBe("新宿");
+});
+
+test("a distant previous station and a partial district name do not stand in for an endpoint", () => {
+  const sample = markdown.replace("- 07:00","- 06:45〜06:56 新宿駅に滞在\n- 07:00")
+    .replace("府中駅 → 新宿駅","東京都品川区北品川５丁目６−１６ → 新宿駅");
+  const result=runTrial(sample,{anchors:{"07:00.from":{point:[139.736,35.617],source:"coarse"}}});
+  expect(result.results[0]?.endpointSources?.from).toBe("coordinate");
+  expect(result.results[0]?.endpointObservations.from?.station).toBe("新宿");
 });

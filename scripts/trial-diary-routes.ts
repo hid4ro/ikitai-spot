@@ -6,7 +6,7 @@ type Row = { id: string; start: number; end: number; kind: "move" | "stay" | "ga
   from?: string; to?: string; displayKm?: number };
 type Leg = { line: string; lineId: string; from: string; to: string; via: string[]; km: number };
 type Candidate = { legs: Leg[]; min: number; max: number; matches: number };
-export type Anchor = { point: LngLat; source: string; uncertaintyM?: number };
+export type Anchor = { point: LngLat; source: string; uncertaintyM?: number; precision?: "fix" | "address" | "facility" | "locality" };
 type AddressAnchor = Anchor & { address: string; precision: "fix" | "address" | "facility" | "locality" };
 export type RunOptions = { anchors: Record<string, Anchor>; excluded?: string[]; addresses?: AddressAnchor[] };
 
@@ -53,38 +53,62 @@ function namedStations(text: string) {
   return names.filter(s=>!names.some(other=>other.name!==s.name && other.name.endsWith(s.name)));
 }
 
-function nearby(text: string, anchor?: Anchor) {
-  const explicit = namedStations(text);
-  if (explicit.length) return explicit
-    .map((station)=>({station, km: anchor ? haversineKm(anchor.point,[station.lng,station.lat]) : 0}))
-    .filter(({km})=>km <= 0.8);
-  if (!anchor) return [];
-  return stations.map((station)=>({station, km:haversineKm(anchor.point,[station.lng,station.lat])}))
-    .filter(({km})=>km <= 0.8);
+function stationDistrict(text: string) {
+  const normalized = text.normalize("NFKC");
+  // A named station district is a candidate, even without the 駅 suffix.
+  // Requiring the numbered address form avoids matching city and ward names alone.
+  const matches = stations.filter(({name}) => {
+    const index = normalized.lastIndexOf(name);
+    return index >= 0 && !/[東西南北上下中]/.test(normalized[index - 1] ?? "") &&
+      /^\s*\d+丁目/.test(normalized.slice(index + name.length));
+  });
+  const longest = Math.max(0,...matches.map((s)=>s.name.length));
+  return matches.filter((s)=>s.name.length===longest);
 }
 
-function endpointObservation(rows: Row[], row: Row, side: "from" | "to", anchor?: Anchor) {
-  // Only a directly adjacent stay can stand in for a missing endpoint.
-  // A gap or another movement in between breaks the link.
+function endpointObservation(rows: Row[], row: Row, side: "from" | "to") {
   const neighbor = rows[rows.indexOf(row)+(side==="from"?-1:1)];
   if (neighbor?.kind!=="stay") return;
   const delta=side==="from" ? row.start-neighbor.end : neighbor.start-row.end;
-  if (delta < 0 || delta > (anchor ? 15 : 8)) return;
+  if (delta < 0 || delta > 15) return;
   const stationMatches=namedStations(neighbor.text);
   if(stationMatches.length!==1) return;
-  const station=stationMatches[0]!;
-  const explicit = namedStations(side === "from" ? row.from ?? "" : row.to ?? "");
-  if (explicit.length && !explicit.some((entry)=>entry.id===station.id)) return;
-  if (anchor && haversineKm(anchor.point,[station.lng,station.lat])>0.8) return;
-  return { row:neighbor.id, station };
+  return { row:neighbor.id, station:stationMatches[0]!, minutes:delta };
+}
+
+function endpointCandidates(text: string, anchor?: Anchor, observation?: ReturnType<typeof endpointObservation>) {
+  const explicit = namedStations(text);
+  const district = stationDistrict(text);
+  const distance = (station: typeof stations[number]) =>
+    anchor ? haversineKm(anchor.point,[station.lng,station.lat]) : 0;
+  const precise = anchor?.precision === "fix" || anchor?.precision === "address";
+  if (explicit.length) return {
+    source: "endpoint-station",
+    entries: explicit.filter(s=>!precise || distance(s)<=0.8).map(station=>({station, km:precise ? distance(station):0})),
+  };
+  if (district.length) return {
+    source: "endpoint-district",
+    entries: district.filter(s=>!precise || distance(s)<=0.8).map(station=>({station, km:precise ? distance(station):0})),
+  };
+  // A nearby stay can outweigh a coarse point, but a distant stay may be
+  // the preceding outing. Keep it as context when even the uncertainty
+  // around the endpoint cannot bring the station within walking range.
+  const observationLimitKm = 0.8 + (precise ? 0 : (anchor?.uncertaintyM ?? 1000) / 1000);
+  if (observation && distance(observation.station) <= observationLimitKm) return {
+    source: "adjacent-stay", entries:[{station:observation.station,km:precise ? distance(observation.station):0}],
+  };
+  return {
+    source: anchor ? "coordinate" : "missing",
+    entries: anchor ? stations.map(station=>({station,km:distance(station)})).filter(({km})=>km<=0.8) : [],
+  };
 }
 
 function candidates(from: string, to: string, fromAnchor: Anchor | undefined, toAnchor: Anchor | undefined,
   minutes: number, materials: Row[], fromObservation?: ReturnType<typeof endpointObservation>,
   toObservation?: ReturnType<typeof endpointObservation>) {
-  const starts=nearby(from,fromAnchor), ends=nearby(to,toAnchor);
-  if (!fromAnchor && !starts.length && fromObservation) starts.push({station:fromObservation.station,km:0});
-  if (!toAnchor && !ends.length && toObservation) ends.push({station:toObservation.station,km:0});
+  const fromCandidates=endpointCandidates(from,fromAnchor,fromObservation);
+  const toCandidates=endpointCandidates(to,toAnchor,toObservation);
+  const starts=fromCandidates.entries, ends=toCandidates.entries;
   const words=materials.map((r)=>r.text);
   const referencedLines = new Set(network.filter(({service})=>words.some((w)=>[service.displayName,...service.ledgerNames].some((n)=>w.includes(n)))).map(n=>n.service.id));
   const referencedStations = new Set(stations.filter((s)=>words.some((w)=>w.includes(s.name+"駅"))).map(s=>s.name));
@@ -135,9 +159,10 @@ function candidates(from: string, to: string, fromAnchor: Anchor | undefined, to
   for(const start of starts) extend(start.station.id,[],new Set(),start.km,0,start.station.id);
   choices.sort((a,b)=>b.matches-a.matches || a.legs.length-b.legs.length);
   return { starts:starts.map(s=>s.station.name), ends:ends.map(s=>s.station.name),
+    endpointSources: { from:fromCandidates.source, to:toCandidates.source },
     candidates:choices.slice(0,8), totalCandidates:choices.length,
     selected:choices.length && (choices.length===1 || choices[0]!.matches>choices[1]!.matches ||
-      choices[0]!.legs.length<choices[1]!.legs.length) ? choices[0] : null };
+      (choices[0]!.matches===choices[1]!.matches && choices[0]!.legs.length<choices[1]!.legs.length)) ? choices[0] : null };
 }
 
 export function runTrial(markdown: string, options: RunOptions) {
@@ -146,8 +171,8 @@ export function runTrial(markdown: string, options: RunOptions) {
   const results=moves.map(row=>{
     const from=resolveAnchor(options.addresses??[],row.from??"",options.anchors[row.id+".from"]);
     const to=resolveAnchor(options.addresses??[],row.to??"",options.anchors[row.id+".to"]);
-    const fromObservation=endpointObservation(rows,row,"from",from);
-    const toObservation=endpointObservation(rows,row,"to",to);
+    const fromObservation=endpointObservation(rows,row,"from");
+    const toObservation=endpointObservation(rows,row,"to");
     const evidence=rows.filter(r=>r.kind!=="gap" && r.start<=row.end+60 && r.end>=row.start-60);
     const ignored=options.excluded?.includes(row.id) ?? false;
     const result=ignored?null:candidates(row.from??"",row.to??"",from,to,row.end-row.start,evidence,fromObservation,toObservation);
