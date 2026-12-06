@@ -131,3 +131,15 @@ test("route screening rejects mileage, elapsed time, and written station order c
   const reversedVia = trip.replace("→ 新宿駅","→ 新宿駅（途中は京王線・調布駅）");
   expect(runTrial(day(reversedVia),{anchors:{}}).results[0]?.selected).toBeNull();
 });
+
+test("the offline staging pass keeps original coordinates and can be rerun without changes", async () => {
+  const {stageDiaryTransit}=await import("./stage-diary-transit");
+  const move={kind:"move",start:"2026-01-10T07:00:00+09:00",end:"2026-01-10T07:42:00+09:00",
+    mode:"unknown",modeSource:"none",distanceKm:20,path:[[139.4801,35.67219],[139.69993,35.6898]]};
+  const day={date:"2026-01-10",markdown,items:[move]};
+  const staged=stageDiaryTransit(day,{anchors:{}});
+  expect(staged.items?.[0]).toMatchObject({mode:"train",path:move.path,transit:{legs:[{line:"京王線"}]}});
+  expect(stageDiaryTransit(staged,{anchors:{}})).toEqual(staged);
+  const gap={kind:"gap",start:"2026-01-10T07:15:00+09:00",end:"2026-01-10T07:20:00+09:00"};
+  expect(stageDiaryTransit({...day,items:[move,gap]},{anchors:{}}).items?.[0]).toEqual(move);
+});

@@ -37,9 +37,9 @@ export function diaryTransitService(leg: TransitLeg) {
 const transit = z.object({
   legs: z.array(transitLeg).max(20),
   confidence,
-  basis: z.enum(["words", "ledger", "calendar", "geo-time", "none"]),
+  basis: z.enum(["words", "ledger", "calendar", "pattern", "geo-time", "none"]),
   sources: z.array(z.object({
-    kind: z.enum(["conversation", "transcript", "calendar", "ledger"]),
+    kind: z.enum(["conversation", "transcript", "calendar", "pattern", "ledger"]),
     at: instant,
     ref: text.optional(),
   })).max(100),

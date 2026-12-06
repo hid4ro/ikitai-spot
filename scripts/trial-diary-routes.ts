@@ -7,7 +7,9 @@ import { selectDiaryEvidence, type ContextEvidence } from "./diary-evidence";
 type Row = { id: string; start: number; end: number; kind: "move" | "stay" | "gap"; text: string;
   from?: string; to?: string; displayKm?: number };
 type Leg = { line: string; lineId: string; from: string; to: string; via: string[]; km: number };
-type Candidate = { legs: Leg[]; minutes: number; railKm: number; matches: number };
+type Candidate = { legs: Leg[]; minutes: number; railKm: number; matches: number;
+  sources: Pick<ContextEvidence,"kind"|"at"|"ref">[] };
+const reference = ({kind,at,ref}:ContextEvidence)=>({kind,at,ref});
 export type Anchor = { point: LngLat; source: string; uncertaintyM?: number; precision?: "fix" | "address" | "facility" | "locality" };
 type AddressAnchor = Anchor & { address: string; precision: "fix" | "address" | "facility" | "locality" };
 export type RunOptions = { anchors: Record<string, Anchor>; excluded?: string[]; addresses?: AddressAnchor[];
@@ -145,10 +147,14 @@ function candidates(from: string, to: string, fromAnchor: Anchor | undefined, to
             (!item.from || item.from===order[0]) && (!item.to || item.to===order.at(-1)) &&
             containsOrdered(order,item.stations??[]) &&
             (item.lines??[]).every(line=>legs.some(leg=>leg.line===line));
-          const matches=context.some(item=>(item.kind==="conversation"||item.kind==="transcript")&&
-            Boolean(item.lines?.length || item.stations?.length) && supports(item)) ? 2 :
-            context.some(item=>item.kind==="pattern"&&supports(item)) ? 1 : 0;
-          choices.push({legs,minutes:travel,railKm:rail,matches});
+          const usedEvidence=context.filter(item=>{
+            if (item.kind==="calendar") return toCandidates.source==="calendar" && item.to===order.at(-1);
+            return Boolean(item.from||item.to||item.lines?.length||item.stations?.length) && supports(item);
+          });
+          const matches=usedEvidence.some(item=>(item.kind==="conversation"||item.kind==="transcript")&&
+            Boolean(item.lines?.length || item.stations?.length)) ? 2 :
+            usedEvidence.some(item=>item.kind==="pattern") ? 1 : 0;
+          choices.push({legs,minutes:travel,railKm:rail,matches,sources:usedEvidence.map(reference)});
         }
         return;
       }
@@ -203,9 +209,9 @@ export function runTrial(markdown: string, options: RunOptions) {
     const context=selectDiaryEvidence(options.context??[],dayBase,row.start,row.end,row.displayKm??0);
     const ignored=options.excluded?.includes(row.id) ?? false;
     const result=ignored?null:candidates(row.from??"",row.to??"",from,to,row.end-row.start,row.displayKm??0,row.text,fromObservation,toObservation,context);
-    return {id:row.id,ignored,recordedStations:{from:namedStations(row.from??"").map(s=>s.name),
+    return {id:row.id,endMinute:row.end,ignored,recordedStations:{from:namedStations(row.from??"").map(s=>s.name),
       to:namedStations(row.to??"").map(s=>s.name)},
-      contextReferences:context.map(({kind,at,ref})=>({kind,at,ref})),fromSource:from?.source,toSource:to?.source,fromUncertaintyM:from?.uncertaintyM,toUncertaintyM:to?.uncertaintyM,
+      contextReferences:context.map(reference),fromSource:from?.source,toSource:to?.source,fromUncertaintyM:from?.uncertaintyM,toUncertaintyM:to?.uncertaintyM,
       endpointObservations:{from:fromObservation && {row:fromObservation.row, station:fromObservation.station.name},
         to:toObservation && {row:toObservation.row, station:toObservation.station.name}},evidence:evidence.map(r=>r.id),
       overlappingGaps:rows.filter(r=>r.kind==="gap" && r.start<row.end && r.end>row.start).map(r=>r.id),

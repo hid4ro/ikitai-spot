@@ -1,0 +1,41 @@
+import { saveDiarySchema } from "../shared/diary";
+import { runTrial, type RunOptions } from "./trial-diary-routes";
+
+function jstClock(value: string) {
+  return new Date(Date.parse(value)+9*3_600_000).toISOString().slice(11,16);
+}
+
+export function stageDiaryTransit(input: unknown, options: RunOptions) {
+  const day=saveDiarySchema.parse(input);
+  const trial=runTrial(day.markdown,options);
+  const moves=day.items?.filter(item=>item.kind==="move")??[];
+  const candidates=new Map(trial.results.filter(row=>row.selected).map(row=>[row.id,row]));
+  const gaps=day.items?.filter(item=>item.kind==="gap")??[];
+  const items=day.items?.map(item=>{
+    if (item.kind!=="move" || (item.mode!=="train" && item.mode!=="unknown") || item.transit) return item;
+    const clock=jstClock(item.start);
+    const candidate=candidates.get(clock);
+    if (!candidate?.selected || candidate.overlappingGaps.length ||
+      moves.filter(move=>jstClock(move.start)===clock).length!==1) return item;
+    const [hour="0",minute="0"]=jstClock(item.end).split(":");
+    if (Number(hour)*60+Number(minute)!==candidate.endMinute%1440) return item;
+    if (gaps.some(gap=>Date.parse(gap.start)<Date.parse(item.end) && Date.parse(item.start)<Date.parse(gap.end))) return item;
+    const sources=candidate.selected.sources.slice(0,100);
+    const basis=sources.some(ref=>ref.kind==="conversation"||ref.kind==="transcript") ? "words" :
+      sources.some(ref=>ref.kind==="pattern") ? "pattern" :
+      sources.some(ref=>ref.kind==="calendar") ? "calendar" : "geo-time";
+    return {...item,mode:"train" as const,modeSource:"rail" as const,transit:{
+      version:1 as const,confidence:"inferred" as const,basis,sources,
+      legs:candidate.selected.legs.map(({line,lineId,from,to,via})=>({
+        line,lineId,from,to,via,confidence:"inferred" as const,
+      })),
+    }};
+  });
+  return saveDiarySchema.parse({...day,items});
+}
+
+if(import.meta.main){
+  const [input,options]=Bun.argv.slice(2);
+  if(!input||!options) throw new Error("Usage: bun scripts/stage-diary-transit.ts diary.json anchors.json");
+  console.log(JSON.stringify(stageDiaryTransit(await Bun.file(input).json(),await Bun.file(options).json()),null,2));
+}
