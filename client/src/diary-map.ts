@@ -30,6 +30,22 @@ function returningEdge([a, b]: Edge, previous: Edge[]): boolean {
   });
 }
 
+function unknownConnector(first: Position, last: Position): Position[] {
+  const dx=last[0]-first[0];
+  const dy=last[1]-first[1];
+  // A shallow schematic arc. Both recorded endpoints stay fixed.
+  const scale=Math.cos((first[1]+last[1])*Math.PI/360);
+  const length=Math.hypot(dx*scale,dy);
+  if (!length || scale<0.01) return [first,last];
+  const bend=Math.min(length*0.08,0.004);
+  return Array.from({length:17},(_,index)=>{
+    const t=index/16;
+    const offset=4*t*(1-t)*bend;
+    return [first[0]+dx*t-dy/length*offset/scale,
+      first[1]+dy*t+dx*scale/length*offset];
+  });
+}
+
 export function diaryFeatures(items: readonly DiaryItem[]) {
   const features = [];
   const previous: Edge[] = [];
@@ -96,7 +112,7 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
         const last = item.path.at(-1);
         if (first && last && (first[0] !== last[0] || first[1] !== last[1])) {
           features.push({
-            type: "Feature", geometry: { type: "LineString", coordinates: [first, last] },
+            type: "Feature", geometry: { type: "LineString", coordinates: unknownConnector(first, last) },
             properties: { index, mode: "unknown", returning: false, confidence: "unknown" },
           });
           for (const coordinates of [first, last]) {

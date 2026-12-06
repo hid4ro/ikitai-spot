@@ -94,6 +94,10 @@ test("confirmed and inferred rail use the same presentation, with a reverse offs
   expect(lines.some((line) => line.properties.confidence === "routed" && line.properties.returning)).toBe(true);
   const unknown = diaryFeatures([{ ...outward, transit: undefined }]).features[0];
   expect(unknown?.properties.confidence).toBe("unknown");
-  expect(unknown?.geometry.coordinates).toHaveLength(2);
+  const connector = unknown?.geometry.coordinates;
+  expect(connector).toHaveLength(17);
+  expect(connector?.[0]).toEqual(outward.path[0]);
+  expect(connector?.at(-1)).toEqual(outward.path.at(-1));
+  expect((connector?.[8] as [number, number] | undefined)?.[1]).not.toBe(outward.path[0]?.[1]);
   expect(diaryFeatures([outward, { kind: "gap", start: jst("08:10"), end: jst("08:20") }]).features).toEqual([]);
 });
