@@ -110,9 +110,9 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
           continue;
         }
         drewRoute = true;
-        reach(index, item.mode, geometry.points[0]);
+        reach(index, "train", geometry.points[0]);
         for (const line of geometry.lines) {
-          reach(index, item.mode, line[0]);
+          reach(index, "train", line[0]);
           if (line.length >= 2) {
             features.push({
               type: "Feature", geometry: { type: "LineString", coordinates: line },
@@ -121,7 +121,7 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
             last = line.at(-1);
           }
         }
-        reach(index, item.mode, geometry.points.at(-1));
+        reach(index, "train", geometry.points.at(-1));
         geometry.points.forEach((coordinates, i, points) => {
           const endpoint = i === 0 || i === points.length - 1;
           const transfer = (i === 0 && legIndex > 0) ||
@@ -133,7 +133,8 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
         });
       }
       if (drewRoute) {
-        if (item.mode === "road") reach(index, item.mode, item.path.at(-1));
+        // The tail from the last station to the recorded destination is a road connector.
+        if (item.mode === "road") reach(index, "road", item.path.at(-1));
         continue;
       }
     }

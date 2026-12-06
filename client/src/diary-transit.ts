@@ -7,12 +7,16 @@ import { buildServicePath, clipServicePath, type LngLat, type ServicePath } from
 const paths = new Map<string, ServicePath>();
 
 function drawnLength(lines: LngLat[][]) {
-  const points = lines.flat();
-  return points.slice(1).reduce((length, point, index) => {
-    const previous = points[index]!;
-    return length + Math.hypot((point[0] - previous[0]) * Math.cos(point[1] * Math.PI / 180),
-      point[1] - previous[1]);
-  }, 0);
+  let length = 0;
+  for (const part of lines) {
+    for (let i = 1; i < part.length; i++) {
+      const previous = part[i - 1]!;
+      const point = part[i]!;
+      length += Math.hypot((point[0] - previous[0]) * Math.cos(point[1] * Math.PI / 180),
+        point[1] - previous[1]);
+    }
+  }
+  return length;
 }
 
 export function diaryTransitLineColor(leg: TransitLeg) {
@@ -63,7 +67,7 @@ export function diaryTransitGeometry(leg: TransitLeg) {
     return parts.some(part => part.length > 1) ? [parts] : [];
   }).sort((a, b) => drawnLength(a) - drawnLength(b))[0];
   if (!lines) return;
-  const directed = !loop && reverse ? lines.reverse().map((line) => [...line].reverse()) : lines;
+  const directed = !loop && reverse ? [...lines].reverse().map((line) => [...line].reverse()) : lines;
   const points: LngLat[] = selected.map((index) => [stations[index]!.lng, stations[index]!.lat]);
   return { serviceId: service.id, lines: directed, points };
 }

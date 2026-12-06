@@ -178,5 +178,6 @@ test("unavailable rail geometry marks via stations and joins a mixed move to its
   expect(features.filter(feature => feature.properties.station)).toHaveLength(4);
   const lines = features.filter(feature => feature.geometry.type === "LineString");
   expect(lines).toHaveLength(5);
+  expect(lines.map(line => line.properties.mode)).toEqual(["train", "train", "train", "train", "road"]);
   expect(lines.at(-1)?.geometry.coordinates.at(-1)).toEqual(move.path.at(-1));
 });
