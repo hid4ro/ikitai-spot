@@ -37,3 +37,26 @@ test("scores line and both stations separately and excludes unknown ground-truth
   });
   expect(result.groups[0]?.split?.result).toBe("incomplete");
 });
+
+test("normalized address matches prefer verified coordinates to a coarse endpoint", () => {
+  const sample = markdown.replace("府中駅 →", "架空市若葉町１丁目１０−５ →");
+  const result = runTrial(sample, {
+    anchors: {"07:00.from": {point:[140,36],source:"coarse"}},
+    addresses: [{address:"架空市 若葉町1-10-5",precision:"address",point:[139.4801,35.67219],source:"fixture geocode"}],
+  });
+  expect(result.results[0]?.fromSource).toBe("fixture geocode");
+  expect(result.results[0]?.selected?.legs[0]?.from).toBe("府中");
+});
+
+test("an adjacent station stay can anchor missing endpoints, but a gap or far fix blocks it", () => {
+  const sample = markdown.replace("- 07:00", "- 06:46〜06:57 府中駅に滞在\n- 07:00")
+    .replace("府中駅 → 新宿駅", "出発地 → 到着地");
+  const result = runTrial(sample,{anchors:{}});
+  expect(result.results[0]?.selected?.legs[0]).toMatchObject({from:"府中",to:"新宿"});
+  expect(result.results[0]?.endpointObservations.to?.row).toBe("07:43");
+  const gap = sample.replace("- 07:43", "- 07:42〜07:43 記録なし\n- 07:43");
+  expect(runTrial(gap,{anchors:{}}).results[0]?.ends).toEqual([]);
+  const far = runTrial(sample,{anchors:{"07:00.to":{point:[140,36],source:"fix"}}});
+  expect(far.results[0]?.endpointObservations.to).toBeUndefined();
+  expect(far.results[0]?.selected).toBeNull();
+});

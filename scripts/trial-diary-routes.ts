@@ -7,7 +7,28 @@ type Row = { id: string; start: number; end: number; kind: "move" | "stay" | "ga
 type Leg = { line: string; lineId: string; from: string; to: string; via: string[]; km: number };
 type Candidate = { legs: Leg[]; min: number; max: number; matches: number };
 export type Anchor = { point: LngLat; source: string; uncertaintyM?: number };
-type RunOptions = { anchors: Record<string, Anchor>; excluded?: string[] };
+type AddressAnchor = Anchor & { address: string; precision: "fix" | "address" | "facility" | "locality" };
+export type RunOptions = { anchors: Record<string, Anchor>; excluded?: string[]; addresses?: AddressAnchor[] };
+
+const precision = { fix: 0, address: 1, facility: 2, locality: 3 };
+function normalizeAddress(text: string) {
+  return text.normalize("NFKC").replace(/[−‐‑‒–—ー](?=\d)/g,"-")
+    .replace(/(\d+)丁目\s*(\d+)/g,"$1-$2")
+    .replace(/(\d+)番(?:地)?\s*(\d+)/g,"$1-$2")
+    .replace(/(\d+)号(?=\s|$)/g,"$1").replace(/\s+/g,"").trim();
+}
+
+function resolveAnchor(addresses: AddressAnchor[], text: string, fallback?: Anchor) {
+  const key = normalizeAddress(text);
+  const matches = addresses.filter((entry) => normalizeAddress(entry.address) === key)
+    .sort((a,b) => precision[a.precision]-precision[b.precision] || (a.uncertaintyM??Infinity)-(b.uncertaintyM??Infinity));
+  const best=matches[0];
+  if (!best || (fallback && best.precision==="locality" &&
+    (best.uncertaintyM??Infinity)>=(fallback.uncertaintyM??Infinity))) return fallback;
+  if (matches.some(entry=>entry.precision===best.precision &&
+    haversineKm(entry.point,best.point)>0.1)) return fallback;
+  return best;
+}
 const clock = (h: string, m: string) => (+h + (+h < 4 ? 24 : 0)) * 60 + +m;
 const network = SERVICE_MASTER.map((service) => ({
   service, stations: serviceOrderedStations(service.id), loop: serviceIsLoop(service.id),
@@ -27,10 +48,14 @@ export function readTimeline(markdown: string): Row[] {
   });
 }
 
+function namedStations(text: string) {
+  const names = stations.filter((s) => text.includes(s.name + "駅"));
+  return names.filter(s=>!names.some(other=>other.name!==s.name && other.name.endsWith(s.name)));
+}
+
 function nearby(text: string, anchor?: Anchor) {
-  const explicit = stations.filter((s) => text.includes(s.name + "駅"));
-  const longest = Math.max(0,...explicit.map((s)=>s.name.length));
-  if (longest) return explicit.filter((s)=>s.name.length === longest)
+  const explicit = namedStations(text);
+  if (explicit.length) return explicit
     .map((station)=>({station, km: anchor ? haversineKm(anchor.point,[station.lng,station.lat]) : 0}))
     .filter(({km})=>km <= 0.8);
   if (!anchor) return [];
@@ -38,14 +63,33 @@ function nearby(text: string, anchor?: Anchor) {
     .filter(({km})=>km <= 0.8);
 }
 
+function endpointObservation(rows: Row[], row: Row, side: "from" | "to", anchor?: Anchor) {
+  // Only a directly adjacent stay can stand in for a missing endpoint.
+  // A gap or another movement in between breaks the link.
+  const neighbor = rows[rows.indexOf(row)+(side==="from"?-1:1)];
+  if (neighbor?.kind!=="stay") return;
+  const delta=side==="from" ? row.start-neighbor.end : neighbor.start-row.end;
+  if (delta < 0 || delta > (anchor ? 15 : 8)) return;
+  const stationMatches=namedStations(neighbor.text);
+  if(stationMatches.length!==1) return;
+  const station=stationMatches[0]!;
+  const explicit = namedStations(side === "from" ? row.from ?? "" : row.to ?? "");
+  if (explicit.length && !explicit.some((entry)=>entry.id===station.id)) return;
+  if (anchor && haversineKm(anchor.point,[station.lng,station.lat])>0.8) return;
+  return { row:neighbor.id, station };
+}
+
 function candidates(from: string, to: string, fromAnchor: Anchor | undefined, toAnchor: Anchor | undefined,
-  minutes: number, materials: Row[]) {
+  minutes: number, materials: Row[], fromObservation?: ReturnType<typeof endpointObservation>,
+  toObservation?: ReturnType<typeof endpointObservation>) {
   const starts=nearby(from,fromAnchor), ends=nearby(to,toAnchor);
+  if (!fromAnchor && !starts.length && fromObservation) starts.push({station:fromObservation.station,km:0});
+  if (!toAnchor && !ends.length && toObservation) ends.push({station:toObservation.station,km:0});
   const words=materials.map((r)=>r.text);
   const referencedLines = new Set(network.filter(({service})=>words.some((w)=>[service.displayName,...service.ledgerNames].some((n)=>w.includes(n)))).map(n=>n.service.id));
   const referencedStations = new Set(stations.filter((s)=>words.some((w)=>w.includes(s.name+"駅"))).map(s=>s.name));
   const choices: Candidate[]=[];
-  function extend(id: string, legs: Leg[], used: Set<string>, walk: number, rail: number) {
+  function extend(id: string, legs: Leg[], used: Set<string>, walk: number, rail: number, boardingId: string) {
     if (legs.length) {
       const goal=ends.find(({station})=>station.id===id);
       if (goal) {
@@ -55,7 +99,9 @@ function candidates(from: string, to: string, fromAnchor: Anchor | undefined, to
         const max=rail/24*60+walking+12+(legs.length-1)*9;
         if(min<=minutes*1.25 && max>=minutes*0.75){
           const matches=legs.reduce((score,l)=>score+Number(referencedLines.has(l.lineId))*3+
-            Number(referencedStations.has(l.from))+Number(referencedStations.has(l.to)),0);
+            Number(referencedStations.has(l.from))+Number(referencedStations.has(l.to)),0)
+            + Number(fromObservation?.station.id===boardingId)*2
+            + Number(toObservation?.station.id===goal.station.id)*2;
           choices.push({legs,min,max,matches});
         }
         return;
@@ -78,7 +124,7 @@ function candidates(from: string, to: string, fromAnchor: Anchor | undefined, to
           km+=haversineKm([prior.lng,prior.lat],[next.lng,next.lat]);
           if(next.id!==from.id){
             const leg={line:service.displayName,lineId:service.id,from:from.name,to:next.name,via:[...via],km};
-            extend(next.id,[...legs,leg],new Set([...used,service.id]),walk,rail+km);
+            extend(next.id,[...legs,leg],new Set([...used,service.id]),walk,rail+km,boardingId);
           }
           via.push(next.name);
           prior=next;
@@ -86,7 +132,7 @@ function candidates(from: string, to: string, fromAnchor: Anchor | undefined, to
       }
     }
   }
-  for(const start of starts) extend(start.station.id,[],new Set(),start.km,0);
+  for(const start of starts) extend(start.station.id,[],new Set(),start.km,0,start.station.id);
   choices.sort((a,b)=>b.matches-a.matches || a.legs.length-b.legs.length);
   return { starts:starts.map(s=>s.station.name), ends:ends.map(s=>s.station.name),
     candidates:choices.slice(0,8), totalCandidates:choices.length,
@@ -98,11 +144,16 @@ export function runTrial(markdown: string, options: RunOptions) {
   const rows=readTimeline(markdown);
   const moves=rows.filter(r=>r.kind==="move");
   const results=moves.map(row=>{
-    const from=options.anchors[row.id+".from"], to=options.anchors[row.id+".to"];
+    const from=resolveAnchor(options.addresses??[],row.from??"",options.anchors[row.id+".from"]);
+    const to=resolveAnchor(options.addresses??[],row.to??"",options.anchors[row.id+".to"]);
+    const fromObservation=endpointObservation(rows,row,"from",from);
+    const toObservation=endpointObservation(rows,row,"to",to);
     const evidence=rows.filter(r=>r.kind!=="gap" && r.start<=row.end+60 && r.end>=row.start-60);
     const ignored=options.excluded?.includes(row.id) ?? false;
-    const result=ignored?null:candidates(row.from??"",row.to??"",from,to,row.end-row.start,evidence);
-    return {id:row.id,ignored,fromSource:from?.source,toSource:to?.source,fromUncertaintyM:from?.uncertaintyM,toUncertaintyM:to?.uncertaintyM,evidence:evidence.map(r=>r.id),
+    const result=ignored?null:candidates(row.from??"",row.to??"",from,to,row.end-row.start,evidence,fromObservation,toObservation);
+    return {id:row.id,ignored,fromSource:from?.source,toSource:to?.source,fromUncertaintyM:from?.uncertaintyM,toUncertaintyM:to?.uncertaintyM,
+      endpointObservations:{from:fromObservation && {row:fromObservation.row, station:fromObservation.station.name},
+        to:toObservation && {row:toObservation.row, station:toObservation.station.name}},evidence:evidence.map(r=>r.id),
       overlappingGaps:rows.filter(r=>r.kind==="gap" && r.start<row.end && r.end>row.start).map(r=>r.id),
       ...result, confidence:result?.selected?"inferred":"unknown",
       drawable:result?.selected?.legs.map(l=>Boolean(diaryTransitGeometry({...l,confidence:"inferred"})))??[]};
