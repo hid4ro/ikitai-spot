@@ -122,3 +122,12 @@ test("context eligibility checks the 30-minute window and three distinct histori
   expect(selectDiaryEvidence(patterns,base,420,460,40)).toEqual([]);
   expect(selectDiaryEvidence([{kind:"conversation",at:"2026-01-10T06:29:00+09:00"}],base,420,460,20)).toEqual([]);
 });
+
+test("route screening rejects mileage, elapsed time, and written station order conflicts", () => {
+  const day = (move:string) => "# 自動日記 2026-01-10\n## 時系列\n- "+move;
+  const trip = "07:00〜07:42 移動: 府中駅 → 新宿駅（約20km、42分）";
+  expect(runTrial(day(trip.replace("20km","2km")),{anchors:{}}).results[0]?.selected).toBeNull();
+  expect(runTrial(day(trip.replace("07:42","10:00")),{anchors:{}}).results[0]?.selected).toBeNull();
+  const reversedVia = trip.replace("→ 新宿駅","→ 新宿駅（途中は京王線・調布駅）");
+  expect(runTrial(day(reversedVia),{anchors:{}}).results[0]?.selected).toBeNull();
+});
