@@ -30,7 +30,7 @@ test("touring totals use the bike segments and the stays between them", () => {
   });
   expect(touringSummary(items.filter((item) => item.kind !== "move" || item.mode !== "bike"))).toBeNull();
   const lines = diaryFeatures(items).features.filter((feature) => feature.geometry.type === "LineString");
-  expect(lines.map(({ properties }) => properties.returning)).toEqual([false, false, true, true]);
+  expect(lines.map(({ properties }) => properties.confidence)).toEqual(["unknown"]);
   expect(diaryTime("2026-01-11T01:40:00+09:00", "2026-01-10")).toBe("翌1:40");
 });
 

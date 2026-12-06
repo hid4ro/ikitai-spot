@@ -1,9 +1,15 @@
-import { saveDiarySchema } from "../shared/diary";
+import { diaryItems } from "../client/src/diary-view";
+import { diaryEntrySchema, saveDiarySchema } from "../shared/diary";
 import { runTrial, type RunOptions } from "./trial-diary-routes";
 
 function jstClock(value: string) {
   return new Date(Date.parse(value)+9*3_600_000).toISOString().slice(11,16);
 }
+
+const evidenceRank: Record<string, number> = {
+  "endpoint-station": 1, "adjacent-stay": 1, spoken: 2, "fix-300m": 3,
+  "fix-800m-supported": 3, pattern: 4, calendar: 5,
+};
 
 export function stageDiaryTransit(input: unknown, options: RunOptions) {
   const day=saveDiarySchema.parse(input);
@@ -24,8 +30,11 @@ export function stageDiaryTransit(input: unknown, options: RunOptions) {
     const basis=sources.some(ref=>ref.kind==="conversation"||ref.kind==="transcript") ? "words" :
       sources.some(ref=>ref.kind==="pattern") ? "pattern" :
       sources.some(ref=>ref.kind==="calendar") ? "calendar" : "geo-time";
+    const fromBasis = evidenceRank[candidate.endpointSources?.from ?? ""];
+    const toBasis = evidenceRank[candidate.endpointSources?.to ?? ""];
+    const endpointBasis = fromBasis && toBasis ? { from: fromBasis, to: toBasis } : undefined;
     return {...item,mode:"train" as const,modeSource:"rail" as const,transit:{
-      version:1 as const,confidence:"inferred" as const,basis,sources,
+      version:1 as const,confidence:"inferred" as const,basis,sources,endpointBasis,
       legs:candidate.selected.legs.map(({line,lineId,from,to,via})=>({
         line,lineId,from,to,via,confidence:"inferred" as const,
       })),
@@ -36,6 +45,13 @@ export function stageDiaryTransit(input: unknown, options: RunOptions) {
 
 if(import.meta.main){
   const [input,options]=Bun.argv.slice(2);
-  if(!input||!options) throw new Error("Usage: bun scripts/stage-diary-transit.ts diary.json anchors.json");
-  console.log(JSON.stringify(stageDiaryTransit(await Bun.file(input).json(),await Bun.file(options).json()),null,2));
+  if (input === "--stdin") {
+    const { day, evidence, markdownOnly } = await Bun.stdin.json();
+    const source = markdownOnly ? { ...day, items: diaryItems(diaryEntrySchema.parse(day))
+      .filter(item => Date.parse(item.end) > Date.parse(item.start)) } : day;
+    console.log(JSON.stringify(stageDiaryTransit(source, evidence)));
+  } else {
+    if(!input||!options) throw new Error("Usage: bun scripts/stage-diary-transit.ts diary.json anchors.json");
+    console.log(JSON.stringify(stageDiaryTransit(await Bun.file(input).json(),await Bun.file(options).json()),null,2));
+  }
 }

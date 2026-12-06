@@ -38,6 +38,10 @@ const transit = z.object({
   legs: z.array(transitLeg).max(20),
   confidence,
   basis: z.enum(["words", "ledger", "calendar", "pattern", "geo-time", "none"]),
+  endpointBasis: z.object({
+    from: z.number().int().min(1).max(5),
+    to: z.number().int().min(1).max(5),
+  }).optional(),
   sources: z.array(z.object({
     kind: z.enum(["conversation", "transcript", "calendar", "pattern", "ledger"]),
     at: instant,
@@ -50,6 +54,15 @@ const transit = z.object({
   const lowest = Math.min(...route.legs.map((leg) => confidenceOrder.indexOf(leg.confidence)));
   return route.confidence === confidenceOrder[lowest] && route.legs.every((leg) => diaryTransitService(leg));
 }, { message: "日記の路線・駅と確からしさを確認してください" });
+
+const roadRoute = z.object({
+  geometry: z.array(z.object({
+    kind: z.enum(["road", "gap"]),
+    coords: z.array(z.tuple([longitude, latitude])).min(2),
+  })),
+  basis: z.object({ road: z.number().int().nonnegative(), gap: z.number().int().nonnegative(),
+    snapped: z.number().int().nonnegative(), dropped: z.number().int().nonnegative() }),
+});
 
 const interval = { start: instant, end: instant };
 const item = z.discriminatedUnion("kind", [
@@ -71,6 +84,7 @@ const item = z.discriminatedUnion("kind", [
     distanceKm: z.number().nonnegative(),
     lineName: text.optional(),
     transit: transit.optional(),
+    roadRoute: roadRoute.optional(),
     fromMunicipality: text.optional(),
     toMunicipality: text.optional(),
     path: z.array(z.tuple([longitude, latitude])).max(1440),
@@ -78,6 +92,8 @@ const item = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("gap"), ...interval }),
 ]).refine((item) => item.kind !== "move" || item.transit === undefined || item.mode === "train", {
   message: "路線の記録は電車の移動に追加してください",
+}).refine(item => item.kind !== "move" || !item.roadRoute || item.mode === "bike" || item.mode === "walk", {
+  message: "道路形状はバイクまたは徒歩の移動に追加してください",
 });
 
 export type DiaryItem = z.infer<typeof item>;

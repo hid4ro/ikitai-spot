@@ -71,3 +71,29 @@ Muse VM の `~/workspace/location-trivia/diary/scripts/` で、このディレ�
 DT01 の取得を接続するまでは、日付ごとの `~/workspace/location-trivia/diary/inputs/YYYY-MM-DD/motorcycle.json` に走行の手掛かりを置けます。内容は `{"from":"出発地の住所の一部","to":"目的地の住所の一部"}` または `{"startedAt":"オフセット付き開始時刻","endedAt":"オフセット付き終了時刻"}` です。位置fixに時刻または住所が一致し、速度と距離の条件を満たす移動区間が「バイク?」になります。走行の手掛かりがない車両速度の区間は「道路移動」と表示します。
 
 鉄道照合には VM の `~/workspace/location-trivia/railways/lines_asset.json` を使います。別の場所にある場合は `--railways` で指定できます。DT01 の接続ログの取得が決まったら `classify` の `dt01_connected(start, end)` に接続します。
+
+### 経路の推測
+
+04:30の生成と同じ `generate_diary.py` が、区切りを出した直後に
+`diary_routes.py` を呼びます。リポジトリの依存をインストールし、実行環境の
+PATH に Bun を置くか `DIARY_BUN` で指定します。道路には Python の
+`numpy`、タイルの構築には `osmium` も必要です。タイルの場所は
+`DIARY_ROAD_TILES`（既定は日記ディレクトリの `data/road-tiles`）。
+`inputs/YYYY-MM-DD/routes.json` があれば駅名・時刻だけに整理した追加の
+材料（`RunOptions`）を読みます。会話の原文と生fixは追加データに書き出しません。
+
+元の `path` と Markdown を維持し、鉄道は `transit`、道路は
+`roadRoute` に形状と根拠を追加します。欠測をまたぐ道路ジオメトリは出力しません。
+従来と同じオーナー認証付きの送信処理へ生成 JSON を渡します。
+
+過去日は元の sidecar を保存したまま、別ディレクトリに一度だけ作成します。
+結果を確認してから既存の取り込み経由で反映します。
+
+```sh
+python docs/diary/scripts/diary_routes.py ORIGINAL_DIR STAGING_DIR \
+  --evidence INPUTS_DIR --tiles ROAD_TILES_DIR --tracks TRACKS_DIR
+```
+
+`--tracks` は省略できます。各ファイル名は `YYYY-MM-DD.json`、キーは移動開始の
+ISO時刻、値は `[UNIX秒, 緯度, 経度, 精度mまたはnull]` の配列です。
+Markdownのみの試行には `--markdown-only` を使うと `YYYY-MM-DD-input.md` を読みます。

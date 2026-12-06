@@ -43,11 +43,13 @@ const stations = [...new Map(network.flatMap((n) => n.stations).map((s) => [s.id
 export function readTimeline(markdown: string): Row[] {
   const lines = (markdown.split(/^## 時系列\s*$/m)[1] ?? "").split(/^## /m)[0] ?? "";
   return lines.split("\n").flatMap((line) => {
-    const m = /^- (\d{2}):(\d{2})[〜～](\d{2}):(\d{2}) (.+)$/.exec(line);
+    const m = /^- (翌?)(\d{1,2}):(\d{2})[〜～](翌?)(\d{1,2}):(\d{2}) (.+)$/.exec(line);
     if (!m) return [];
-    const [,h="",min="",hh="",mm="",text=""] = m;
+    const [,nextStart,h="",min="",nextEnd,hh="",mm="",text=""] = m;
     const move = /^移動[:：]\s*(.*?) → (.*?)（約([\d.]+)km[、，]/.exec(text);
-    const row: Row = { id: h+":"+min, start: clock(h,min), end: clock(hh,mm),
+    const start = clock(h,min) + (nextStart && Number(h) >= 4 ? 1440 : 0);
+    const end = clock(hh,mm) + (Number(hh) >= 4 && (nextEnd || (hh === "04" && mm === "00" && start > 240)) ? 1440 : 0);
+    const row: Row = { id: h.padStart(2,"0")+":"+min, start, end,
       kind: move ? "move" : text.startsWith("記録なし") ? "gap" : "stay", text };
     return [move ? { ...row, from: move[1], to: move[2], displayKm: Number(move[3]) } : row];
   });

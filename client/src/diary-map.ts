@@ -48,7 +48,19 @@ function unknownConnector(first: Position, last: Position): Position[] {
 
 export function diaryFeatures(items: readonly DiaryItem[]) {
   const features = [];
-  const previous: Edge[] = [];
+  const connectors = new Set<string>();
+  const connect = (index: number, mode: string, first?: Position, last?: Position) => {
+    if (!first || !last) return;
+    const [a, b] = [first, last].map(p => p.map(value => value.toFixed(5)).join(",")).sort();
+    if (a === b) return;
+    const key = a + ";" + b;
+    if (connectors.has(key)) return;
+    connectors.add(key);
+    features.push({
+      type: "Feature", geometry: { type: "LineString", coordinates: unknownConnector(first, last) },
+      properties: { index, mode, returning: false, confidence: "unknown" },
+    });
+  };
   const previousRail = new Map<string, Edge[]>();
   const gaps = items.filter((item) => item.kind === "gap");
   const overlapsGap = (item: DiaryItem) => gaps.some((gap) =>
@@ -59,6 +71,19 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
     if (item.kind === "stay") {
       if (item.lat !== null && item.lng !== null) {
         features.push({ type: "Feature", geometry: { type: "Point", coordinates: [item.lng, item.lat] }, properties: { index } });
+      }
+      continue;
+    }
+    if (item.roadRoute) {
+      for (const segment of item.roadRoute.geometry) {
+        if (segment.kind === "gap") {
+          connect(index, item.mode, segment.coords[0], segment.coords.at(-1));
+        } else {
+          features.push({
+            type: "Feature", geometry: { type: "LineString", coordinates: segment.coords },
+            properties: { index, mode: item.mode, returning: false, confidence: "routed" },
+          });
+        }
       }
       continue;
     }
@@ -107,37 +132,10 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
           });
         });
       }
-      if (!drewRoute) {
-        const first = item.path[0];
-        const last = item.path.at(-1);
-        if (first && last && (first[0] !== last[0] || first[1] !== last[1])) {
-          features.push({
-            type: "Feature", geometry: { type: "LineString", coordinates: unknownConnector(first, last) },
-            properties: { index, mode: "unknown", returning: false, confidence: "unknown" },
-          });
-          for (const coordinates of [first, last]) {
-            features.push({
-              type: "Feature", geometry: { type: "Point", coordinates },
-              properties: { index, station: true, confidence: "unknown", radius: 2 },
-            });
-          }
-        }
-      }
+      if (!drewRoute) connect(index, item.mode, item.path[0], item.path.at(-1));
       continue;
     }
-    const edges: Edge[] = [];
-    for (let point = 1; point < item.path.length; point++) {
-      const a = item.path[point - 1];
-      const b = item.path[point];
-      if (!a || !b || (a[0] === b[0] && a[1] === b[1])) continue;
-      const edge: Edge = [a, b];
-      edges.push(edge);
-      features.push({
-        type: "Feature", geometry: { type: "LineString", coordinates: edge },
-        properties: { index, mode: item.mode, returning: returningEdge(edge, previous), confidence: "track" },
-      });
-    }
-    previous.push(...edges);
+    connect(index, item.mode, item.path[0], item.path.at(-1));
   }
   return { type: "FeatureCollection", features };
 }
@@ -152,8 +150,7 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
   const lineOpacity = focus === "bike" ? ["case", ["==", ["get", "mode"], "bike"], 1, 0.3] : 1;
   const visibility = data ? "visible" : "none";
   const tracks = [
-    { id: "diary-track", confidence: "track" },
-    { id: "diary-unknown", confidence: "unknown", dash: [2 / 1.5, 6 / 1.5] },
+    { id: "diary-unknown", confidence: "unknown", dash: [0, 2] },
     { id: "diary-routed", confidence: "routed" },
   ];
   for (const { id, confidence, dash } of tracks) {
@@ -169,8 +166,9 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
     }
     map.setLayoutProperty(id, "visibility", visibility);
     map.setPaintProperty(id, "line-color", lineColor);
-    map.setPaintProperty(id, "line-width", confidence === "unknown" ? 1.5 : lineWidth);
-    map.setPaintProperty(id, "line-opacity", lineOpacity);
+    map.setPaintProperty(id, "line-width", confidence === "unknown" ? (typeof lineWidth === "number" ? lineWidth / 2 : ["*", lineWidth, 0.5]) : lineWidth);
+    map.setPaintProperty(id, "line-opacity", confidence === "unknown"
+      ? (typeof lineOpacity === "number" ? 0.5 : ["*", lineOpacity, 0.5]) : lineOpacity);
   }
   const stations = "diary-stations";
   const stationColor = css.getPropertyValue("--mode-train").trim();
@@ -208,7 +206,8 @@ export function fitDiary(map: MapLibreLike, items: readonly DiaryItem[], focus: 
       points.push([item.lng, item.lat]);
     } else if (item.kind === "move" && (focus !== "bike" || item.mode === "bike")) {
       const route = item.transit?.legs.flatMap((leg) => diaryTransitGeometry(leg)?.lines.flat() ?? []) ?? [];
-      points.push(...(route.length ? route : item.path));
+      const road = item.roadRoute?.geometry.flatMap(segment => segment.coords);
+      points.push(...(road?.length ? road : route.length ? route : item.path));
     }
   }
   const first = points[0];
