@@ -8,7 +8,10 @@ type Leg = { line: string; lineId: string; from: string; to: string; via: string
 type Candidate = { legs: Leg[]; min: number; max: number; matches: number };
 export type Anchor = { point: LngLat; source: string; uncertaintyM?: number; precision?: "fix" | "address" | "facility" | "locality" };
 type AddressAnchor = Anchor & { address: string; precision: "fix" | "address" | "facility" | "locality" };
-export type RunOptions = { anchors: Record<string, Anchor>; excluded?: string[]; addresses?: AddressAnchor[] };
+type ContextEvidence = { kind: "conversation" | "transcript" | "calendar" | "pattern";
+  at: string; ref?: string; stations?: string[]; lines?: string[] };
+export type RunOptions = { anchors: Record<string, Anchor>; excluded?: string[]; addresses?: AddressAnchor[];
+  context?: ContextEvidence[] };
 
 const precision = { fix: 0, address: 1, facility: 2, locality: 3 };
 function normalizeAddress(text: string) {
@@ -59,8 +62,10 @@ function stationDistrict(text: string) {
   // Requiring the numbered address form avoids matching city and ward names alone.
   const matches = stations.filter(({name}) => {
     const index = normalized.lastIndexOf(name);
+    const suffix = normalized.slice(index + name.length);
+    const sameNamedTown = normalized.includes(name + "市" + name + "町") && /^町\s*\d+丁目/.test(suffix);
     return index >= 0 && !/[東西南北上下中]/.test(normalized[index - 1] ?? "") &&
-      /^\s*\d+丁目/.test(normalized.slice(index + name.length));
+      (/^\s*\d+丁目/.test(suffix) || sameNamedTown);
   });
   const longest = Math.max(0,...matches.map((s)=>s.name.length));
   return matches.filter((s)=>s.name.length===longest);
@@ -105,7 +110,7 @@ function endpointCandidates(text: string, anchor?: Anchor, observation?: ReturnT
 
 function candidates(from: string, to: string, fromAnchor: Anchor | undefined, toAnchor: Anchor | undefined,
   minutes: number, materials: Row[], fromObservation?: ReturnType<typeof endpointObservation>,
-  toObservation?: ReturnType<typeof endpointObservation>) {
+  toObservation?: ReturnType<typeof endpointObservation>, context: ContextEvidence[] = []) {
   const fromCandidates=endpointCandidates(from,fromAnchor,fromObservation);
   const toCandidates=endpointCandidates(to,toAnchor,toObservation);
   const starts=fromCandidates.entries, ends=toCandidates.entries;
@@ -122,7 +127,23 @@ function candidates(from: string, to: string, fromAnchor: Anchor | undefined, to
         const min=rail/65*60+walking+3+(legs.length-1)*3;
         const max=rail/24*60+walking+12+(legs.length-1)*9;
         if(min<=minutes*1.25 && max>=minutes*0.75){
-          const matches=legs.reduce((score,l)=>score+Number(referencedLines.has(l.lineId))*3+
+          const orderedStations=[legs[0]!.from,...legs.flatMap(l=>[...l.via,l.to])];
+          const contextScore=context.reduce((score,item)=>{
+            const named=item.stations??[];
+            const lines=item.lines??[];
+            if (!(named.length || lines.length)) return score;
+            if (item.kind==="pattern" && (named[0]!==orderedStations[0] ||
+              named.at(-1)!==orderedStations.at(-1))) return score;
+            let index=-1;
+            for (const station of named) {
+              index=orderedStations.indexOf(station,index+1);
+              if(index<0) return score;
+            }
+            if (!lines.every(line=>legs.some(leg=>leg.line===line))) return score;
+            if (named.length && ![orderedStations[0],orderedStations.at(-1)].some(name=>name && named.includes(name))) return score;
+            return score+(item.kind==="pattern" ? 1 : 3);
+          },0);
+          const matches=contextScore+legs.reduce((score,l)=>score+Number(referencedLines.has(l.lineId))*3+
             Number(referencedStations.has(l.from))+Number(referencedStations.has(l.to)),0)
             + Number(fromObservation?.station.id===boardingId)*2
             + Number(toObservation?.station.id===goal.station.id)*2;
@@ -168,22 +189,47 @@ function candidates(from: string, to: string, fromAnchor: Anchor | undefined, to
 export function runTrial(markdown: string, options: RunOptions) {
   const rows=readTimeline(markdown);
   const moves=rows.filter(r=>r.kind==="move");
+  const date=/^# 自動日記 (\d{4}-\d{2}-\d{2})/m.exec(markdown)?.[1];
+  const dayBase=date ? Date.parse(date+"T00:00:00+09:00") : NaN;
   const results=moves.map(row=>{
     const from=resolveAnchor(options.addresses??[],row.from??"",options.anchors[row.id+".from"]);
     const to=resolveAnchor(options.addresses??[],row.to??"",options.anchors[row.id+".to"]);
     const fromObservation=endpointObservation(rows,row,"from");
     const toObservation=endpointObservation(rows,row,"to");
     const evidence=rows.filter(r=>r.kind!=="gap" && r.start<=row.end+60 && r.end>=row.start-60);
+    const context=(options.context??[]).filter(item=>{
+      const at=(Date.parse(item.at)-dayBase)/60_000;
+      return at>=row.start-60 && at<=row.end+60;
+    });
     const ignored=options.excluded?.includes(row.id) ?? false;
-    const result=ignored?null:candidates(row.from??"",row.to??"",from,to,row.end-row.start,evidence,fromObservation,toObservation);
-    return {id:row.id,ignored,fromSource:from?.source,toSource:to?.source,fromUncertaintyM:from?.uncertaintyM,toUncertaintyM:to?.uncertaintyM,
+    const result=ignored?null:candidates(row.from??"",row.to??"",from,to,row.end-row.start,evidence,fromObservation,toObservation,context);
+    return {id:row.id,ignored,recordedStations:{from:namedStations(row.from??"").map(s=>s.name),
+      to:namedStations(row.to??"").map(s=>s.name)},
+      contextReferences:context.map(({kind,at,ref})=>({kind,at,ref})),fromSource:from?.source,toSource:to?.source,fromUncertaintyM:from?.uncertaintyM,toUncertaintyM:to?.uncertaintyM,
       endpointObservations:{from:fromObservation && {row:fromObservation.row, station:fromObservation.station.name},
         to:toObservation && {row:toObservation.row, station:toObservation.station.name}},evidence:evidence.map(r=>r.id),
       overlappingGaps:rows.filter(r=>r.kind==="gap" && r.start<row.end && r.end>row.start).map(r=>r.id),
       ...result, confidence:result?.selected?"inferred":"unknown",
       drawable:result?.selected?.legs.map(l=>Boolean(diaryTransitGeometry({...l,confidence:"inferred"})))??[]};
   });
-  return {results, displayedRowKm:Math.round(moves.filter(r=>!options.excluded?.includes(r.id)).reduce((sum,r)=>sum+(r.displayKm??0),0)*10)/10};
+  const possibleContinuations=moves.flatMap((first,index)=>{
+    const second=moves[index+1];
+    if(!second || second.start-first.end<0 || second.start-first.end>30 ||
+      options.excluded?.some(id=>id===first.id||id===second.id)) return [];
+    const between=rows.slice(rows.indexOf(first)+1,rows.indexOf(second));
+    if(between.some(row=>row.kind==="gap" || /自宅|勤務先/.test(row.text)) ||
+      rows.some(row=>row.kind==="gap" && row.start<second.start && row.end>first.end)) return [];
+    const a=resolveAnchor(options.addresses??[],first.to??"",options.anchors[first.id+".to"]);
+    const b=resolveAnchor(options.addresses??[],second.from??"",options.anchors[second.id+".from"]);
+    const left=namedStations(first.to??"");
+    const right=namedStations(second.from??"");
+    const sameStation=left.some(station=>right.some(other=>station.id===other.id));
+    const nearby=Boolean(a && b && haversineKm(a.point,b.point)<2);
+    if(!sameStation && !nearby) return [];
+    return [{ rows:[first.id,second.id], between:between.map(row=>row.id),
+      basis:sameStation?"same-station":"nearby-endpoints", minutes:second.start-first.end }];
+  });
+  return {results, possibleContinuations, displayedRowKm:Math.round(moves.filter(r=>!options.excluded?.includes(r.id)).reduce((sum,r)=>sum+(r.displayKm??0),0)*10)/10};
 }
 
 if(import.meta.main){

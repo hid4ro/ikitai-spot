@@ -86,3 +86,27 @@ test("a distant previous station and a partial district name do not stand in for
   expect(result.results[0]?.endpointSources?.from).toBe("coordinate");
   expect(result.results[0]?.endpointObservations.from?.station).toBe("新宿");
 });
+
+test("context references are windowed and continuity preserves the original movement rows", () => {
+  const source = `# 自動日記 2026-01-10
+## 時系列
+- 07:00〜07:42 移動: 府中駅 → 新宿駅（約20km、42分）
+- 07:43〜07:50 新宿駅に滞在
+- 07:52〜08:05 移動: 新宿駅 → 渋谷駅（約5km、13分）
+`;
+  const result=runTrial(source,{anchors:{},context:[
+    {kind:"conversation",at:jstForTrial("07:30"),ref:"near",stations:["府中","新宿"],lines:["京王線"]},
+    {kind:"calendar",at:jstForTrial("13:00"),ref:"outside",stations:["府中"]},
+  ]});
+  expect(result.results.map(row=>row.id)).toEqual(["07:00","07:52"]);
+  expect(result.results[0]?.contextReferences).toEqual([
+    {kind:"conversation",at:jstForTrial("07:30"),ref:"near"},
+  ]);
+  expect(result.possibleContinuations[0]).toMatchObject({rows:["07:00","07:52"],basis:"same-station"});
+  expect(runTrial(source.replace("- 07:52", "- 07:50〜07:52 記録なし\n- 07:52"),{anchors:{}})
+    .possibleContinuations).toEqual([]);
+});
+
+function jstForTrial(clock: string) {
+  return "2026-01-10T"+clock+":00+09:00";
+}
