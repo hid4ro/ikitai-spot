@@ -100,7 +100,7 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
   map.getSource(PATH_SOURCE)?.setData(data ?? diaryFeatures([]));
 }
 
-export function fitDiary(map: MapLibreLike, items: readonly DiaryItem[], focus: DiaryFocus, bottomPadding: number) {
+export function fitDiary(map: MapLibreLike, items: readonly DiaryItem[], focus: DiaryFocus) {
   const points: Position[] = [];
   for (const [index, item] of items.entries()) {
     if (typeof focus === "number" && index !== focus) continue;
@@ -122,10 +122,7 @@ export function fitDiary(map: MapLibreLike, items: readonly DiaryItem[], focus: 
   }
   map.stop?.();
   const bounds: [[number, number], [number, number]] = [[west, south], [east, north]];
-  const framing = {
-    padding: { left: 48, right: 48, top: 48, bottom: bottomPadding },
-    maxZoom: 15,
-  };
+  const framing = { maxZoom: 15 };
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const camera = reduced ? map.cameraForBounds?.(bounds, framing) : undefined;
   if (camera && map.jumpTo) map.jumpTo(camera);

@@ -72,6 +72,7 @@ export type MapLibreLike = {
     cb: (e: { point?: unknown; lngLat?: { lng: number; lat: number } }) => void,
   ) => void;
   getCenter: () => { lng: number; lat: number };
+  getBounds?: () => { getWest: () => number; getEast: () => number; getSouth: () => number; getNorth: () => number };
   unproject?: (point: [number, number]) => { lng: number; lat: number };
   project?: (coordinates: [number, number]) => { x: number; y: number };
   getBearing?: () => number;

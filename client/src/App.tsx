@@ -69,6 +69,7 @@ import {
   serviceById,
   serviceIsLoop,
   serviceOrderedStations,
+  stationRefById,
   usableRiddenService,
   validateSectionEndpoints,
 } from "../../shared/service-master";
@@ -105,6 +106,7 @@ import {
 import {
   firstLineByOperator,
   nearestRiddenLine,
+  lineGeometryBounds,
   groupLinesByOperator,
   operatorOfLine,
   UNKNOWN_OPERATOR_GROUP,
@@ -168,13 +170,7 @@ const unriddenGhostClient = createUnriddenGhostClient(unriddenGhostWorkerUrl);
    form fields and the server can never disagree (platform v29). */
 const FIELDS = actionFields<typeof Actions>();
 
-/* One shared height for the unified map's single pane, which
-   serves all three map tabs — so switching tabs never changes
-   the map's footprint. The height tracks the viewport (40% of
-   it) up to a 20rem cap: tall enough to read, small enough
-   that the list below stays in reach (the reader found the old
-   60dvh / 32rem pane far too big). Horizontally the pane breaks out
-   of the page column's side padding and runs edge to edge. */
+// Measure the committed mobile snap, independently of its transition.
 function mapSheetHeightPx(stage = document.querySelector<HTMLElement>(".map-stage")): number {
   if (!stage || window.matchMedia("(min-width: 900px)").matches) return 0;
   if (stage.dataset.level === "0") return 80;
@@ -189,6 +185,29 @@ function mapPanelWidthPx(canvas: HTMLElement | null): number {
 
 function visibleMapWidth(canvas: HTMLElement): number {
   return canvas.clientWidth - mapPanelWidthPx(canvas);
+}
+
+function stageCameraPadding(canvas: HTMLElement) {
+  const stage = canvas.closest<HTMLElement>(".map-stage");
+  const height = canvas.clientHeight;
+  if (window.matchMedia("(min-width: 900px)").matches) {
+    return { top: 16, bottom: 16, left: 16, right: mapPanelWidthPx(canvas) + 16 };
+  }
+  const band = stage?.querySelector(".map-stage-here, .diary-map-status");
+  const bandBottom = band ? band.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top : 16;
+  const available = Math.max(0, height - 160);
+  const top = Math.min(available, Math.max(16, bandBottom));
+  const bottom = Math.min(mapSheetHeightPx(stage), available - top);
+  return { top, bottom, left: 16, right: 16 };
+}
+
+function pointBounds(points: readonly { lng: number; lat: number }[]) {
+  if (!points.length) return null;
+  const geometry: GeoJsonLineGeometry = {
+    type: "MultiLineString",
+    coordinates: [points.map(({ lng, lat }) => [lng, lat])],
+  };
+  return lineGeometryBounds(geometry);
 }
 
 const mapModes = ["spots", "map", "lines", "diary"] as const;
@@ -1660,75 +1679,26 @@ function describeMapFailure(reason: string | null | undefined): string | null {
   return `読み込みエラー（${reason}）`;
 }
 
-/* Polls a mounted map until its BASEMAP has arrived, then calls
-   onLoaded once; calls onTimeout once if that never happens within
-   MAP_LOAD_TIMEOUT_MS (including when the underlying map never
-   appears at all). Returns a stop function for the mount's teardown.
-
-   "Arrived" is the map's own `load` event — the style has loaded and
-   the first frame has rendered — or isStyleLoaded() as the backstop
-   for a map whose load event fired before the watcher first saw it.
-   The earlier version judged success by isStyleLoaded() alone, which
-   in MapLibre stays false until every pending tile and source has
-   settled too: on a slow connection the initial tile set (dozens of
-   vector tiles for the fitted view) legitimately takes longer than
-   the timeout, so healthy, still-loading maps were being torn down
-   and replaced by the fallback. The basemap's arrival and the
-   tiles'/overlays' completion are separate outcomes; only the
-   basemap's is judged here. */
+/* Wait for the runtime to publish its map from the basemap load
+   callback. The watchdog can be stopped when the mount is replaced. */
 function watchBasemapLoad(
   getMap: () => MapLibreLike | null,
   onLoaded: () => void,
   onTimeout: () => void,
 ): () => void {
-  let stopped = false;
-  let loaded = false;
-  let hookedMap: MapLibreLike | null = null;
   const startedAt = Date.now();
-  const succeed = () => {
-    if (stopped || loaded) return;
-    loaded = true;
-    window.clearInterval(timer);
-    onLoaded();
-  };
   const timer = window.setInterval(() => {
-    if (stopped || loaded) return;
-    let map: MapLibreLike | null = null;
-    try {
-      map = getMap();
-    } catch {
-      map = null;
-    }
-    if (map) {
-      if (hookedMap !== map) {
-        hookedMap = map;
-        try {
-          map.once("load", succeed);
-        } catch {
-          /* the isStyleLoaded poll below still applies */
-        }
-      }
-      let styleLoaded = false;
-      try {
-        styleLoaded = map.isStyleLoaded();
-      } catch {
-        styleLoaded = false;
-      }
-      if (styleLoaded) {
-        succeed();
-        return;
-      }
-    }
-    if (Date.now() - startedAt >= MAP_LOAD_TIMEOUT_MS) {
-      stopped = true;
+    // The HatchMaps place-list handle sets getMap() from its load callback.
+    // isStyleLoaded() can turn false while overlays and tiles are settling.
+    if (getMap()) {
+      window.clearInterval(timer);
+      onLoaded();
+    } else if (Date.now() - startedAt >= MAP_LOAD_TIMEOUT_MS) {
       window.clearInterval(timer);
       onTimeout();
     }
   }, 400);
-  return () => {
-    stopped = true;
-    window.clearInterval(timer);
-  };
+  return () => window.clearInterval(timer);
 }
 
 /* Automatic-retry ladder for a failed map mount, in milliseconds
@@ -3820,6 +3790,40 @@ function VisitedMapSection({
   /* Bumped once the interactive map is live, so the default framing
      below knows when it can move the camera. */
   const [mapReady, setMapReady] = useState(0);
+  const [cameraLayout, setCameraLayout] = useState<{ map: MapLibreLike; level: number; variant: RecordMapVariant } | null>(null);
+  const cameraReady = basemapReady && cameraLayout !== null &&
+    cameraLayout.map === liveMapRef.current && cameraLayout.level === sheetLevel && cameraLayout.variant === variant;
+  const cameraReadyRef = useRef(cameraReady);
+  cameraReadyRef.current = cameraReady;
+  useEffect(() => {
+    const map = liveMapRef.current;
+    const canvas = mapContainerRef.current;
+    if (!basemapReady || !mapReady || !map || !canvas) return;
+    let frame = 0;
+    const measure = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!canvas.clientWidth || !canvas.clientHeight || liveMapRef.current !== map) return;
+        map.resize();
+        const padding = stageCameraPadding(canvas);
+        const current = map.getPadding?.();
+        if (!current || current.top !== padding.top || current.right !== padding.right ||
+            current.bottom !== padding.bottom || current.left !== padding.left) map.setPadding?.(padding);
+        setCameraLayout((previous) => previous?.map === map && previous.level === sheetLevel && previous.variant === variant
+          ? previous : { map, level: sheetLevel, variant });
+      });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(canvas);
+    const band = canvas.closest(".map-stage")?.querySelector(".map-stage-here, .diary-map-status");
+    if (band) observer.observe(band);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [basemapReady, mapReady, sheetLevel, variant]);
+
   /* Default framing (the reader's final call on the zoom question):
      fit the camera to the boundary of the municipality the reader
      is currently in — found by testing the Pixel position against
@@ -3841,8 +3845,6 @@ function VisitedMapSection({
      reader toggled fullscreen mid-flight must frame with the
      CURRENT state, not the state at request time (v89 review
      round 2, finding 4). */
-  // MapLibre already accounts for its persistent sheet/panel padding.
-  const mapFitPadding = (base = 36) => base;
   const frameCurrentMunicipality = async (
     manual: boolean,
     onApplied?: () => void,
@@ -3927,7 +3929,6 @@ function VisitedMapSection({
         const bounds = hit ? geometryBounds(hit.geometry) : null;
         if (bounds) {
           fitMapCamera(map, bounds, {
-            padding: mapFitPadding(),
             maxZoom: 15,
             duration: reduceMotion ? 0 : 600,
           });
@@ -3937,7 +3938,7 @@ function VisitedMapSection({
               [frameLoc.lng - 0.04, frameLoc.lat - 0.03],
               [frameLoc.lng + 0.04, frameLoc.lat + 0.03],
             ],
-            { padding: mapFitPadding(), maxZoom: 15, duration: reduceMotion ? 0 : 600 },
+            { maxZoom: 15, duration: reduceMotion ? 0 : 600 },
           );
         }
         /* The fit landed on the camera (the tab guard above
@@ -3999,7 +4000,7 @@ function VisitedMapSection({
               [minLng, minLat],
               [maxLng, maxLat],
             ],
-            { padding: mapFitPadding(), maxZoom: 15, duration: reduceMotion ? 0 : 600 },
+            { maxZoom: 15, duration: reduceMotion ? 0 : 600 },
           );
         } else {
           resetSpotsCamera(map);
@@ -4016,9 +4017,8 @@ function VisitedMapSection({
   const frameVisitedBoundsRef = useRef(frameVisitedBounds);
   frameVisitedBoundsRef.current = frameVisitedBounds;
   /* The 路線 tab's default framing (subtask 1483): fit the camera
-     to the whole extent of the recorded line nearest the current
-     location, so the full line is in view at the tab's default
-     scale. With no recorded line to place (no rides, or none
+     to the recorded section of the line nearest the current
+     location when that section is known. With no recorded line to place (no rides, or none
      resolving to a geometry), a small box around the location
      itself is fitted instead — the same box the municipality
      framing uses when no boundary contains the position. Returns
@@ -4037,29 +4037,40 @@ function VisitedMapSection({
     }) => boolean,
   ): Promise<boolean> => {
     const loc = await resolveCurrentLocation();
-    if (!loc) {
-      return false;
-    }
-    /* Same publish rule as frameCurrentMunicipality above
-       (review rounds 4–6): a superseded run's read — or a
-       held read whose capture is older than the position
-       already adopted — never reaches the shared location,
-       and a refused publish no longer stops the framing:
-       the fit continues on the position already adopted
-       while the run is still valid (round 6, P2-2). */
-    const published = publish ? publish(loc) : publishSharedLocation(loc);
-    const frameLoc = resolveFrameLocation(
-      loc,
-      published,
-      currentLocRef.current,
-    );
-    if (!frameLoc) return true;
-    const nearest = nearestRiddenLine(
-      { lat: frameLoc.lat, lng: frameLoc.lng },
-      riddenRowsRef.current,
-      drawableRailLines,
-      LINE_KEY_BY_NAME,
-    );
+    const frameLoc = loc
+      ? resolveFrameLocation(loc, publish ? publish(loc) : publishSharedLocation(loc), currentLocRef.current)
+      : currentLocRef.current;
+    const rows = riddenRowsRef.current;
+    const nearest = frameLoc
+      ? nearestRiddenLine(frameLoc, rows, drawableRailLines, LINE_KEY_BY_NAME)
+      : null;
+    const painted = lineCoverageRef.current.perServiceLegs;
+    const riddenBounds = (row: RiddenLine) => {
+      const service = usableRiddenService(row);
+      const record = service && painted.get(service.id);
+      const geometry = drawableRailGeometry({
+        type: "MultiLineString",
+        coordinates: record && !record.unknown ? record.legs.map((leg) => [...leg.coords]) : [],
+      });
+      const endpoints = [row.fromStationId, row.toStationId,
+        ...row.sections.flatMap((section) => [section.fromStationId, section.toStationId]),
+      ].flatMap((id) => {
+        const station = id ? stationRefById(id) : undefined;
+        return station?.lng != null && station.lat != null ? [[station.lng, station.lat]] : [];
+      });
+      return lineGeometryBounds({
+        type: "MultiLineString",
+        coordinates: [
+          ...(geometry.type === "MultiLineString" ? geometry.coordinates : [geometry.coordinates]),
+          endpoints,
+        ],
+      });
+    };
+    // Without a fresh Pixel reading, use the first recorded route we can
+    // actually place. Known ridden sections take precedence over full lines.
+    const routeBounds = (nearest && riddenBounds(nearest.row)) ??
+      rows.map(riddenBounds).find((bounds) => bounds !== null) ?? nearest?.bounds;
+    if (!routeBounds && !frameLoc) return false;
     const reduceMotion =
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -4074,11 +4085,13 @@ function VisitedMapSection({
       try {
         stopCamera(map);
         ensureFocusListenersRef.current(map);
-        drawCurrentLocationMarker(map, frameLoc.lat, frameLoc.lng, false);
-        let [[minLng, minLat], [maxLng, maxLat]] = nearest?.bounds ?? [
+        if (frameLoc) drawCurrentLocationMarker(map, frameLoc.lat, frameLoc.lng, false);
+        const bounds: [[number, number], [number, number]] | null = routeBounds ?? (frameLoc && [
           [frameLoc.lng - 0.04, frameLoc.lat - 0.03],
           [frameLoc.lng + 0.04, frameLoc.lat + 0.03],
-        ];
+        ]);
+        if (!bounds) return;
+        let [[minLng, minLat], [maxLng, maxLat]] = bounds;
         if (minLng === maxLng && minLat === maxLat) {
           minLng -= 0.04;
           maxLng += 0.04;
@@ -4090,7 +4103,7 @@ function VisitedMapSection({
             [minLng, minLat],
             [maxLng, maxLat],
           ],
-          { padding: mapFitPadding(), maxZoom: 15, duration: reduceMotion ? 0 : 600 },
+          { maxZoom: 15, duration: reduceMotion ? 0 : 600 },
         );
         /* The fit landed on the camera (the lines tab guard
            above passed): the auto-fit caller spends its one
@@ -4179,11 +4192,11 @@ function VisitedMapSection({
        only, so a municipality picked on the 市区町村 tab no
        longer spends — or suppresses — the 路線 tab's first
        fit (v89 review round 2, finding 1). */
-    if (!ledgerTab) return;
+    if (!ledgerTab || !cameraReady) return;
     if (autoFitShotsRef.current.used(variant)) return;
     const gate = autoFitGate(variant, {
       mapFailed,
-      mapReady: mapReady !== 0,
+      mapReady: cameraReady,
       visitedPending: visitedQuery.isPending,
       riddenPending: riddenQuery.isPending,
       focusPicked: {
@@ -4226,7 +4239,7 @@ function VisitedMapSection({
     const runToken = autoFitRunsRef.current.begin(shotTab);
     const mayApply = () =>
       autoFitMayApply({
-        tabShowing: variantRef.current === shotTab,
+        tabShowing: cameraReadyRef.current && variantRef.current === shotTab,
         runCurrent: autoFitRunsRef.current.isCurrent(shotTab, runToken),
         focusPicked:
           shotTab === "lines"
@@ -4282,7 +4295,7 @@ function VisitedMapSection({
       if (!mayApply()) return;
       frameVisitedBoundsRef.current(spendShot, mayApply);
     });
-  }, [mapReady, visitedQuery.isPending, riddenQuery.isPending, mapFailed, variant]);
+  }, [cameraReady, visitedQuery.isPending, riddenQuery.isPending, mapFailed, variant]);
   /* Follow the Pixel while the reader stays on this tab: the
      location job stores a fresh position about once a minute, so
      re-read it on the same cadence and move ONLY the blue marker
@@ -4463,8 +4476,8 @@ function VisitedMapSection({
      location, or the live map changes — and whenever the
      スポット tab is entered — re-plot the points, redraw the
      location marker, re-pick the nearest spot (green ring), and
-     fit the camera to location + nearest. Without a location the
-     camera is left wherever it is (initially the whole country).
+     fit the camera to location + nearest. Without a location,
+     frame the visible spot set or use the existing Japan view.
      Off the スポット tab this does nothing: the dots are hidden
      there, and the record tabs own the camera. */
   useEffect(() => {
@@ -4480,12 +4493,14 @@ function VisitedMapSection({
     }
   }, [filteredSpotsKey, mapReady]);
   useEffect(() => {
-    if (variant !== "spots") return;
-    if (mapReady === 0) return;
+    if (variant !== "spots" || !cameraReady) return;
     const map = liveMapRef.current;
     if (!map) return;
     const current = spotLocRef.current;
     if (!current) {
+      const bounds = pointBounds(filteredSpotsRef.current);
+      if (bounds && !spotSelection) fitMapCamera(map, bounds, { maxZoom: 15 });
+      else if (!spotSelection) resetSpotsCamera(map);
       return;
     }
     /* An unapplied camera request for THIS map whose target is the
@@ -4561,7 +4576,7 @@ function VisitedMapSection({
               Math.max(current.lat, best.point.lat),
             ],
           ],
-          { padding: mapFitPadding(56), maxZoom: 15 },
+          { maxZoom: 15 },
         );
       }
     } catch {
@@ -4570,7 +4585,7 @@ function VisitedMapSection({
     // filteredSpotsKey / spotLoc / mapReady / variant are the
     // triggers; refs carry the current values into the effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filteredSpotsKey, spotLoc, mapReady, variant]);
+  }, [filteredSpotsKey, spotLoc, cameraReady, variant]);
 
   /* Camera requests the spots framing effect could not take
      (unification, subtask 1460 — moved from SpotListMap): a
@@ -5221,24 +5236,6 @@ function VisitedMapSection({
   };
   const buildMapOverlaysRef = useRef(buildMapOverlays);
   buildMapOverlaysRef.current = buildMapOverlays;
-  const syncMapPadding = (map: MapLibreLike) => {
-    const canvas = mapContainerRef.current;
-    const right = mapPanelWidthPx(canvas);
-    const bottom = mapSheetHeightPx(canvas?.closest<HTMLElement>(".map-stage") ?? null);
-    const current = map.getPadding?.();
-    if (current && current.right === right && current.bottom === bottom) return;
-    map.setPadding?.({ top: 0, left: 0, right, bottom });
-  };
-  useEffect(() => {
-    const map = liveMapRef.current;
-    const canvas = mapContainerRef.current;
-    if (!map || !canvas || !mapReady) return;
-    syncMapPadding(map);
-    const observer = new ResizeObserver(() => syncMapPadding(map));
-    observer.observe(canvas);
-    return () => observer.disconnect();
-  }, [mapReady, sheetLevel]);
-
   const syncMapOverlays = (map: MapLibreLike) => {
     // The runtime owns only the basemap. This is the sole installer of
     // record overlays, including when their data lands after the style.
@@ -5403,7 +5400,6 @@ function VisitedMapSection({
           /* The live map for the spots sync + framing effect
              below (unification, subtask 1460). */
           liveMapRef.current = map;
-          syncMapPadding(map);
           syncMapOverlays(map);
 
           try {
@@ -5494,7 +5490,7 @@ function VisitedMapSection({
              ready (a boundary refresh that raced the mount, most
              often) is applied to it now, with the latest data. */
           flushMapWaitersRef.current();
-        }, { requireStyle: true });
+        }, { afterRuntimeLoad: true });
         /* Stall watchdog: if the basemap never arrives (a hung style
            request on a flaky connection fires neither load nor error,
            so onUnavailable never runs), the failure path remounts on
@@ -5544,8 +5540,7 @@ function VisitedMapSection({
       if (map.getLayer("list-nearest-circle")) {
         map.setLayoutProperty("list-nearest-circle", "visibility", variant === "spots" ? "visible" : "none");
       }
-      if (variant === "spots" && !spotLocRef.current && !spotSelection) resetSpotsCamera(map);
-    }, { when: () => variantRef.current === variant, requireStyle: true });
+    }, { when: () => variantRef.current === variant, afterRuntimeLoad: true });
   }, [variant]);
 
   /* Entering the 路線 tab opens its list: the list is that tab's
@@ -5641,7 +5636,8 @@ function VisitedMapSection({
        time. Typical shape: () => variantRef.current === "spots"
        for work that belongs to one tab. */
     when?: () => boolean;
-    requireStyle?: boolean;
+    // The bundled handle exposes its map only after its load callback.
+    afterRuntimeLoad?: boolean;
   };
   const withLiveMap = (
     fn: (map: MapLibreLike) => void,
@@ -5681,7 +5677,7 @@ function VisitedMapSection({
       }
       const map = mapHandleRef.current?.getMap() ?? null;
       if (map) {
-        if (map.isStyleLoaded()) {
+        if (options?.afterRuntimeLoad || map.isStyleLoaded()) {
           runFn(map);
         } else {
           /* The style is still loading: keep the waiter
@@ -5694,7 +5690,7 @@ function VisitedMapSection({
           styleWaitArmed = true;
           const run = () => runFn(map);
           map.once("load", run);
-          if (!options?.requireStyle) waiter.timer = setTimeout(run, 2000);
+          waiter.timer = setTimeout(run, 2000);
         }
         return;
       }
@@ -5851,7 +5847,6 @@ function VisitedMapSection({
         if (plan.kind === "fit-bounds") {
           stopCamera(map);
           fitMapCamera(map, plan.bounds, {
-            padding: mapFitPadding(),
             maxZoom: 15,
             duration: reduceMotion ? 0 : 600,
           });
@@ -5957,7 +5952,6 @@ function VisitedMapSection({
             if (plan.kind === "fit-bounds") {
               stopCamera(map);
               fitMapCamera(map, plan.bounds, {
-                padding: mapFitPadding(),
                 maxZoom: 15,
                 duration: reduceMotion ? 0 : 600,
               });
@@ -6572,7 +6566,6 @@ function VisitedMapSection({
           setFocusGeometry(map, geometry, m);
           if (bounds) {
             fitMapCamera(map, bounds, {
-              padding: mapFitPadding(),
               maxZoom: 15,
               duration: reduceMotion ? 0 : 600,
             });
@@ -6697,7 +6690,6 @@ function VisitedMapSection({
           }
           if (bounds) {
             fitMapCamera(map, bounds, {
-              padding: mapFitPadding(),
               maxZoom: 15,
               duration: reduceMotion ? 0 : 600,
             });
@@ -6798,7 +6790,6 @@ function VisitedMapSection({
           );
           if (bounds) {
             fitMapCamera(map, bounds, {
-              padding: mapFitPadding(),
               maxZoom: 15,
               duration: reduceMotion ? 0 : 600,
             });
@@ -6994,7 +6985,6 @@ function VisitedMapSection({
           if (plan.kind === "fit-bounds") {
             stopCamera(map);
             fitMapCamera(map, plan.bounds, {
-              padding: mapFitPadding(),
               maxZoom: 15,
               duration: reduceMotion ? 0 : 600,
             });
@@ -7128,12 +7118,10 @@ function VisitedMapSection({
   }, [variant, mapReady, diaryData, diary.focus, theme]);
 
   useEffect(() => {
-    if (variant !== "diary") return;
-    withLiveMapRef.current(
-      (map) => fitDiary(map, diary.items, diary.focus, 48),
-      { when: () => variantRef.current === "diary" },
-    );
-  }, [variant, mapReady, diary.items, diary.focus, fullscreen]);
+    const map = liveMapRef.current;
+    if (variant !== "diary" || !cameraReady || !map) return;
+    fitDiary(map, diary.items, diary.focus);
+  }, [variant, cameraReady, diary.items, diary.focus]);
 
   const handledDiaryFirst = useRef<DiaryFirst | null>(null);
   useEffect(() => {
@@ -7157,22 +7145,26 @@ function VisitedMapSection({
   const [nearbyUnridden, setNearbyUnridden] = useState<number | null>(null);
   useEffect(() => {
     const map = liveMapRef.current;
-    if (!map || !mapReady || variant !== "lines") return;
+    if (!map || !basemapReady || variant !== "lines") return;
     let frame = 0;
     const redraw = () => {
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         const canvas = mapContainerRef.current;
-        if (!canvas || !map.unproject) return;
+        if (!canvas?.clientWidth || !canvas.clientHeight) return;
         const visibleHeight = Math.max(0, canvas.clientHeight - mapSheetHeightPx());
         const visibleWidth = visibleMapWidth(canvas);
-        const corners = [[0, 0], [visibleWidth, 0], [0, visibleHeight], [visibleWidth, visibleHeight]]
-          .map(([x, y]) => map.unproject!([x!, y!]));
-        const west = Math.min(...corners.map((corner) => corner.lng));
-        const east = Math.max(...corners.map((corner) => corner.lng));
-        const south = Math.min(...corners.map((corner) => corner.lat));
-        const north = Math.max(...corners.map((corner) => corner.lat));
+        const corners = map.unproject ? ([
+          [0, 0], [visibleWidth, 0], [0, visibleHeight], [visibleWidth, visibleHeight],
+        ] as const).map(([x, y]) => map.unproject!([x, y])) : [];
+        const useCorners = corners.length > 0 && corners.every(({ lng, lat }) => Number.isFinite(lng) && Number.isFinite(lat));
+        const bounds = useCorners ? null : map.getBounds?.();
+        if (!useCorners && !bounds) return;
+        const west = bounds ? bounds.getWest() : Math.min(...corners.map(({ lng }) => lng));
+        const east = bounds ? bounds.getEast() : Math.max(...corners.map(({ lng }) => lng));
+        const south = bounds ? bounds.getSouth() : Math.min(...corners.map(({ lat }) => lat));
+        const north = bounds ? bounds.getNorth() : Math.max(...corners.map(({ lat }) => lat));
         const project = (map.getBearing?.() || map.getPitch?.()) && map.project ? map.project.bind(map) : undefined;
         setNearbyUnridden(unriddenLineGroups.reduce((count, group) => count + group.lines.filter(({ key }) => {
           const track = drawableRailLines[key];
@@ -7181,18 +7173,17 @@ function VisitedMapSection({
         }).length, 0));
       });
     };
-    redraw();
-    map.on("move", redraw);
+    map.on("load", redraw);
+    map.on("moveend", redraw);
     map.on("resize", redraw);
-    stageRef.current?.addEventListener("transitionend", redraw);
-    const stage = stageRef.current;
+    redraw();
     return () => {
-      map.off?.("move", redraw);
+      map.off?.("load", redraw);
+      map.off?.("moveend", redraw);
       map.off?.("resize", redraw);
-      stage?.removeEventListener("transitionend", redraw);
       cancelAnimationFrame(frame);
     };
-  }, [mapReady, variant, unriddenLineGroups, sheetLevel]);
+  }, [basemapReady, mapReady, cameraReady, variant, unriddenLineGroups, sheetLevel]);
   const [legendOpen, setLegendOpen] = useState(false);
   const [railView, setRailView] = useState<"ridden" | "unridden" | "operators">("ridden");
   const [reviewRequest, setReviewRequest] = useState<{ id: number } | null>(null);
