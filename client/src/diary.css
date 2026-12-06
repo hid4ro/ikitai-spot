@@ -50,7 +50,9 @@
 .diary-text button { text-decoration: underline; margin-inline-end: 8px; }
 .diary-import { display: block; margin-top: 16px; font-size: 13px; }
 .diary-import input { display: block; max-width: 100%; }
-.diary-map-status { position: absolute; z-index: 11; top: 8px; left: 8px; color: var(--text); background: var(--surface); border-radius: 14px; padding: 5px 9px; font-size: 13px; }
+.diary-map-labels { position: absolute; z-index: 11; inset-block-start: 8px; inset-inline: 8px;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; pointer-events: none; }
+.diary-map-status { margin: 0; color: var(--text); background: var(--surface); border-radius: 14px; padding: 5px 9px; font-size: 13px; }
 .diary-map-status i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--diary-location); margin-inline-end: 5px; }
 .diary-map-status[data-bike] i { background: var(--mode-bike); }
 :root {
@@ -107,11 +109,9 @@
 .diary-transit-unknown { color: var(--dim); }
 
 .diary-road-attribution {
-  position: absolute;
-  z-index: 11;
-  top: 3rem;
-  left: 0.5rem;
-  max-width: calc(100% - 1rem);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
   padding: 0.125rem 0.375rem;
   border-radius: 0.25rem;
   background: var(--bg);

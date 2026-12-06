@@ -32,9 +32,9 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
   const connectors = new Set<string>();
   const connect = (index: number, mode: string, first?: Position, last?: Position) => {
     if (!first || !last) return;
-    const [a, b] = [first, last].map(p => p.join(",")).sort();
+    const [a, b] = [first, last].map(p => p.join(","));
     if (a === b) return;
-    const key = a + ";" + b;
+    const key = JSON.stringify([index, mode, a, b]);
     if (connectors.has(key)) return;
     connectors.add(key);
     features.push({
@@ -94,11 +94,17 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
         if (!geometry) {
           const service = diaryTransitService(leg);
           const stations = service ? diaryRailStations(service.id) : [];
-          const from = stations.find(station => station.name === leg.from);
-          const to = stations.find(station => station.name === leg.to);
-          if (from && to) {
-            reach(index, item.mode, [from.lng, from.lat]);
-            reach(index, item.mode, [to.lng, to.lat]);
+          const points = [leg.from, ...leg.via, leg.to].map(name =>
+            stations.find(station => station.name === name));
+          for (const [i, station] of points.entries()) {
+            if (!station) continue;
+            const coordinates: Position = [station.lng, station.lat];
+            reach(index, "train", coordinates);
+            features.push({
+              type: "Feature", geometry: { type: "Point", coordinates },
+              properties: { index, mode: "train", station: true, confidence: "unknown",
+                radius: i === 0 || i === points.length - 1 ? 5 : 2 },
+            });
             drewRoute = true;
           }
           continue;
@@ -122,15 +128,27 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
             (i === points.length - 1 && legIndex < item.transit!.legs.length - 1);
           features.push({
             type: "Feature", geometry: { type: "Point", coordinates },
-            properties: { index, station: true, confidence: "routed", radius: endpoint ? (transfer ? 7 : 5) : 2 },
+            properties: { index, mode: "train", station: true, confidence: "routed", radius: endpoint ? (transfer ? 7 : 5) : 2 },
           });
         });
       }
-      if (drewRoute) continue;
+      if (drewRoute) {
+        if (item.mode === "road") reach(index, item.mode, item.path.at(-1));
+        continue;
+      }
     }
     reach(index, item.mode, item.path[0]);
-    if (item.path.length >= 2) reach(index, item.mode, item.path.at(-1));
-    else pending ??= { index, mode: item.mode };
+    if (item.path.length >= 2) {
+      if (item.mode === "bike" || item.mode === "walk" || item.mode === "road") {
+        features.push({
+          type: "Feature", geometry: { type: "LineString", coordinates: item.path },
+          properties: { index, mode: item.mode, confidence: "routed" },
+        });
+        last = item.path.at(-1);
+      } else {
+        reach(index, item.mode, item.path.at(-1));
+      }
+    } else pending ??= { index, mode: item.mode };
   }
   return { type: "FeatureCollection", features };
 }
@@ -175,6 +193,10 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
   map.setPaintProperty(stations, "circle-color", ["case", ["==", ["get", "confidence"], "unknown"],
     css.getPropertyValue("--mode-unknown").trim(), css.getPropertyValue("--diary-stay").trim()]);
   map.setPaintProperty(stations, "circle-stroke-color", stationColor);
+  const stationOpacity = typeof focus === "number"
+    ? ["case", ["==", ["get", "index"], focus], 1, 0.3] : lineOpacity;
+  map.setPaintProperty(stations, "circle-opacity", stationOpacity);
+  map.setPaintProperty(stations, "circle-stroke-opacity", stationOpacity);
   map.setLayoutProperty(stations, "visibility", visibility);
 
   const stays = "diary-stays";

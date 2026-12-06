@@ -78,13 +78,19 @@ def main(pbf, out):
         oneway = np.array([r[10] for r in rows], dtype=np.int8)
         if os.path.exists(path):
             # 地方の境目のマスは2つの地方のファイルに入る。前の地方の分に足し、同じ辺は1つにする。
-            z = np.load(path)
-            uv = np.concatenate([z["uv"], uv]); coords = np.concatenate([z["coords"], coords])
-            length = np.concatenate([z["length"], length]); w = np.concatenate([z["w"], w])
-            oneway = np.concatenate([z["oneway"], oneway])
-            _, keep = np.unique(uv, axis=0, return_index=True)
-            keep.sort()
-            uv, coords, length, w, oneway = uv[keep], coords[keep], length[keep], w[keep], oneway[keep]
+            with np.load(path) as old:
+                weights = old["w"]
+                if weights.shape[1] == 2:
+                    weights = np.column_stack([weights, weights[:, 0]])
+                # Prefer newly generated permissions for edges present in both extracts.
+                uv = np.concatenate([uv, old["uv"]])
+                coords = np.concatenate([coords, old["coords"]])
+                length = np.concatenate([length, old["length"]])
+                w = np.concatenate([w, weights])
+                oneway = np.concatenate([oneway, old["oneway"]])
+        _, keep = np.unique(uv, axis=0, return_index=True)
+        keep.sort()
+        uv, coords, length, w, oneway = uv[keep], coords[keep], length[keep], w[keep], oneway[keep]
         np.savez_compressed(path, uv=uv, coords=coords, length=length, w=w, oneway=oneway)
         total += len(rows)
     print(f"tiles={len(h.edges)} edges={total}")

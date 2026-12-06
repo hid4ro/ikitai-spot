@@ -1,6 +1,6 @@
 """Local route enrichment shared by the daily generator and historical batch."""
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import argparse
@@ -18,7 +18,7 @@ def epoch(value):
 
 
 def enrich(day, evidence_dir, tiles, tracks=None, *, markdown_only=False):
-    tracks = tracks or {}
+    tracks = {epoch(start): fixes for start, fixes in (tracks or {}).items()}
     options = {"anchors": {}}
     config = evidence_dir / day["date"] / "routes.json"
     if config.is_file():
@@ -28,9 +28,9 @@ def enrich(day, evidence_dir, tiles, tracks=None, *, markdown_only=False):
             print("経路の材料を読み込めませんでした", file=sys.stderr)
     options["anchors"] = dict(options.get("anchors") or {})
     for item in day.get("items", []):
-        fixes = tracks.get(item["start"]) if item["kind"] == "move" else None
-        if fixes and item["mode"] in ("train", "unknown"):
-            clock = item["start"][11:16]
+        fixes = tracks.get(epoch(item["start"])) if item["kind"] == "move" else None
+        if fixes and len(fixes) >= 2 and item["mode"] in ("train", "unknown"):
+            clock = datetime.fromtimestamp(epoch(item["start"]), timezone(timedelta(hours=9))).strftime("%H:%M")
             for end, fix in (("from", fixes[0]), ("to", fixes[-1])):
                 options["anchors"][clock + "." + end] = {
                     "point": [fix[2], fix[1]], "source": "fix", "precision": "fix",
@@ -58,9 +58,9 @@ def enrich(day, evidence_dir, tiles, tracks=None, *, markdown_only=False):
             # The rail evidence covers part of a mixed move, while its raw
             # endpoint bounds do not isolate the car portion.
             continue
-        points = tracks.get(item["start"], [])
+        points = tracks.get(epoch(item["start"]), [])
         path = item.get("path", [])
-        if not points and len(path) >= 2:
+        if len(points) < 2 and len(path) >= 2:
             points = [(epoch(item[key]), lat, lng, None)
                       for key, (lng, lat) in (("start", path[0]), ("end", path[-1]))]
         if len(points) < 2:
@@ -81,7 +81,7 @@ def road_route(points, gaps, tiles, mode):
     # its absolute allowance, while diary rendering applies the 1.6 ratio gate.
     if str(HERE / "road-matching") not in sys.path:
         sys.path.insert(0, str(HERE / "road-matching"))
-    from match import Graph, RATIO, hav, match
+    from match import Graph, RATIO, SHORT, hav, match
 
     if any(a[0] >= b[0] for a, b in zip(points, points[1:])):
         raise ValueError("fix times must increase")
@@ -115,7 +115,7 @@ def road_route(points, gaps, tiles, mode):
             connector(cursor, i)
             raw_distance = hav(chain[i][1:3], chain[j][1:3])
             routed_distance = sum(hav(a, b) for a, b in zip(segment["coords"], segment["coords"][1:]))
-            if segment["kind"] == "road" and routed_distance <= raw_distance * RATIO:
+            if segment["kind"] == "road" and (raw_distance < SHORT or routed_distance <= raw_distance * RATIO):
                 basis["road"] += 1
                 geometry.append({"kind": "road", "coords": [[lng, lat] for lat, lng in segment["coords"]]})
             else:

@@ -150,3 +150,18 @@ test("same-name stations need a unique geographic or line match", async () => {
   expect(resolveHomonymousStations(entries,()=>false).map(s=>s.id)).toEqual(["c"]);
   expect(resolveHomonymousStations(entries,s=>s.id==="b").map(s=>s.id)).toEqual(["b","c"]);
 });
+
+test("station suffixes are resolved independently at each mention", async () => {
+  const { namedStations } = await import("./trial-diary-routes");
+  expect(namedStations("白井駅→西白井駅、北品川駅→品川駅").map(station => station.name))
+    .toEqual(["白井", "西白井", "北品川", "品川"]);
+});
+
+test("Ebisu has one ID on Yamanote and Saikyo, so both legs share a transfer node", async () => {
+  const { diaryRailStations } = await import("../shared/diary-rail-master");
+  const { namedStations } = await import("./trial-diary-routes");
+  const station = (line: string) => diaryRailStations(line).find(item => item.name === "恵比寿")?.id;
+  expect(station("yamanote")).toBeDefined();
+  expect(station("yamanote")).toBe(station("jr-saikyo"));
+  expect(namedStations("恵比寿駅")).toHaveLength(1);
+});
