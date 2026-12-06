@@ -213,7 +213,10 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
   map.getSource(PATH_SOURCE)?.setData(data ?? diaryFeatures([]));
 }
 
-export function fitDiary(map: MapLibreLike, items: readonly DiaryItem[], focus: DiaryFocus, bottomPadding: number) {
+export function fitDiary(
+  map: MapLibreLike, items: readonly DiaryItem[], focus: DiaryFocus, bottomPadding: number,
+  pane?: { clientWidth: number; clientHeight: number },
+) {
   const points = diaryFeatures(items).features.flatMap(feature => {
     if (typeof focus === "number" && feature.properties.index !== focus) return [];
     if (focus === "bike" && feature.properties.mode !== "bike") return [];
@@ -231,9 +234,11 @@ export function fitDiary(map: MapLibreLike, items: readonly DiaryItem[], focus: 
     south = Math.min(south, lat);
     north = Math.max(north, lat);
   }
+  const side = Math.min(48, Math.floor((pane?.clientWidth ?? 240) / 5));
+  const verticalLimit = Math.floor((pane?.clientHeight ?? 320) * 0.3);
   map.stop?.();
   map.fitBounds([[west, south], [east, north]], {
-    padding: { left: 48, right: 48, top: 48, bottom: bottomPadding },
+    padding: { left: side, right: side, top: Math.min(48, verticalLimit), bottom: Math.min(bottomPadding, verticalLimit) },
     duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 600,
     maxZoom: 15,
   });

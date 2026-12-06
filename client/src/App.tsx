@@ -7325,10 +7325,25 @@ function VisitedMapSection({
 
   useEffect(() => {
     if (variant !== "diary") return;
-    withLiveMapRef.current(
-      (map) => fitDiary(map, diary.items, diary.focus, 48 + (fullscreen ? bottomTabBarHeightPx() : 0)),
-      { when: () => variantRef.current === "diary" },
-    );
+    const pane = mapContainerRef.current;
+    if (!pane) return;
+    let active = true;
+    let generation = 0;
+    const frameDiary = () => {
+      const request = ++generation;
+      withLiveMapRef.current((map) => {
+        if (!pane.clientWidth || !pane.clientHeight) return;
+        map.resize();
+        fitDiary(map, diary.items, diary.focus, 48 + (fullscreen ? bottomTabBarHeightPx() : 0), pane);
+      }, { when: () => active && request === generation && variantRef.current === "diary" });
+    };
+    const observer = new ResizeObserver(frameDiary);
+    observer.observe(pane);
+    frameDiary();
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
   }, [variant, mapReady, diary.items, diary.focus, fullscreen]);
 
   const handledDiaryFirst = useRef<DiaryFirst | null>(null);
