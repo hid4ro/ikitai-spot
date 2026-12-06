@@ -97,8 +97,6 @@ export type MapLibreLike = {
      only exists on the 路線 tab) — the layout twin of the paint
      swap above. */
   setLayoutProperty: (layerId: string, name: string, value: unknown) => void;
-  addImage?: (id: string, image: ImageData, options?: { pixelRatio?: number }) => void;
-  hasImage?: (id: string) => boolean;
   addSource: (id: string, source: Record<string, unknown>) => void;
   /* beforeId inserts the layer below an existing one instead of on
      top — the boundary layers that arrive after the mount (background

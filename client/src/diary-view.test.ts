@@ -62,7 +62,7 @@ test("a Markdown-only diary preserves its timeline and hides address annotations
   expect(entry.markdown).toBe(markdown);
 });
 
-test("rail diary clips to the master, distinguishes uncertainty, and offsets a reverse trip", () => {
+test("confirmed and inferred rail use the same presentation, with a reverse offset", () => {
   const outward = {
     ...ride("08:00", "09:00", "", "", 19),
     kind: "move" as const, mode: "train" as const, modeSource: "rail" as const,
@@ -78,6 +78,7 @@ test("rail diary clips to the master, distinguishes uncertainty, and offsets a r
       sources: [], legs: [{ ...outward.transit.legs[0]!, from: "府中", to: "新宿", confidence: "inferred" as const }] } };
   const day = { date: "2026-01-10", status: "ok", markdown: "fixture", items: [outward, back] };
   expect(saveDiarySchema.safeParse(day).success).toBe(true);
+  expect(JSON.stringify(saveDiarySchema.parse(day))).toContain('"confidence":"inferred"');
   const parsed = saveDiarySchema.parse({ ...day, items: [{
     ...outward, transit: { ...outward.transit, sources: [{
       ...outward.transit.sources[0]!, excerpt: "private fixture",
@@ -89,8 +90,8 @@ test("rail diary clips to the master, distinguishes uncertainty, and offsets a r
   ] } };
   expect(saveDiarySchema.safeParse({ ...day, items: [forged] }).success).toBe(false);
   const lines = diaryFeatures([outward, back]).features.filter((feature) => feature.geometry.type === "LineString");
-  expect(lines.some((line) => line.properties.confidence === "confirmed" && line.geometry.coordinates.length > 2)).toBe(true);
-  expect(lines.some((line) => line.properties.confidence === "inferred" && line.properties.returning)).toBe(true);
+  expect(lines.some((line) => line.properties.confidence === "routed" && !line.properties.returning && line.geometry.coordinates.length > 2)).toBe(true);
+  expect(lines.some((line) => line.properties.confidence === "routed" && line.properties.returning)).toBe(true);
   const unknown = diaryFeatures([{ ...outward, transit: undefined }]).features[0];
   expect(unknown?.properties.confidence).toBe("unknown");
   expect(unknown?.geometry.coordinates).toHaveLength(2);

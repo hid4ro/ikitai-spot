@@ -64,7 +64,7 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
             if (run.length < 2) return;
             features.push({
               type: "Feature", geometry: { type: "LineString", coordinates: run },
-              properties: { index, mode: item.mode, returning, confidence: leg.confidence },
+              properties: { index, mode: item.mode, returning, confidence: "routed" },
             });
           };
           for (let i = 1; i < line.length; i++) {
@@ -87,7 +87,7 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
             (i === points.length - 1 && legIndex < item.transit!.legs.length - 1);
           features.push({
             type: "Feature", geometry: { type: "Point", coordinates },
-            properties: { index, station: true, confidence: leg.confidence, radius: endpoint ? (transfer ? 7 : 5) : 2 },
+            properties: { index, station: true, confidence: "routed", radius: endpoint ? (transfer ? 7 : 5) : 2 },
           });
         });
       }
@@ -126,23 +126,6 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
   return { type: "FeatureCollection", features };
 }
 
-function inferredStationRing(map: MapLibreLike, color: string) {
-  if (!map.addImage || !map.hasImage || !color) return;
-  const id = "diary-inferred-ring-" + color;
-  if (map.hasImage(id)) return id;
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 32;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 5;
-  ctx.setLineDash([5, 3]);
-  ctx.arc(16, 16, 10, 0, Math.PI * 2);
-  ctx.stroke();
-  map.addImage(id, ctx.getImageData(0, 0, 32, 32), { pixelRatio: 2 });
-  return id;
-}
-
 export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatures> | null, focus: DiaryFocus) {
   if (data && !map.getSource(PATH_SOURCE)) map.addSource(PATH_SOURCE, { type: "geojson", data });
   if (!map.getSource(PATH_SOURCE)) return;
@@ -155,55 +138,38 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
   const tracks = [
     { id: "diary-track", confidence: "track" },
     { id: "diary-unknown", confidence: "unknown", dash: [2 / 1.5, 6 / 1.5] },
-    { id: "diary-confirmed", confidence: "confirmed" },
-    { id: "diary-inferred-base", confidence: "inferred", background: true },
-    { id: "diary-inferred", confidence: "inferred", dash: [8 / 6, 6 / 6] },
+    { id: "diary-routed", confidence: "routed" },
   ];
-  for (const { id, confidence, dash, background } of tracks) {
+  for (const { id, confidence, dash } of tracks) {
     if (!map.getLayer(id)) {
       map.addLayer({
         id, type: "line", source: PATH_SOURCE,
         filter: ["all", ["==", ["geometry-type"], "LineString"], ["==", ["get", "confidence"], confidence]],
         layout: { "line-cap": "round", "line-join": "round" },
         paint: { ...(dash ? { "line-dasharray": dash } : {}),
-          ...(confidence === "confirmed" || confidence === "inferred"
+          ...(confidence === "routed"
             ? { "line-offset": ["case", ["get", "returning"], 5, 0] } : {}) },
       });
     }
     map.setLayoutProperty(id, "visibility", visibility);
-    map.setPaintProperty(id, "line-color", background ? css.getPropertyValue("--accent-soft").trim() || css.getPropertyValue("--surface-alt").trim() : lineColor);
+    map.setPaintProperty(id, "line-color", lineColor);
     map.setPaintProperty(id, "line-width", confidence === "unknown" ? 1.5 : lineWidth);
     map.setPaintProperty(id, "line-opacity", lineOpacity);
   }
   const stations = "diary-stations";
   const stationColor = css.getPropertyValue("--mode-train").trim();
-  const ring = data ? inferredStationRing(map, stationColor) : undefined;
   if (!map.getLayer(stations)) {
     map.addLayer({ id: stations, type: "circle", source: PATH_SOURCE,
       filter: ["all", ["==", ["geometry-type"], "Point"], ["has", "station"]],
       paint: { "circle-radius": ["get", "radius"] },
     });
   }
-  const terminal = [">", ["get", "radius"], 2];
-  map.setPaintProperty(stations, "circle-stroke-width", ["case",
-    ring ? ["all", terminal, ["!=", ["get", "confidence"], "inferred"]] : terminal, 2.5, 0]);
+  map.setPaintProperty(stations, "circle-stroke-width", ["case", [">", ["get", "radius"], 2], 2.5, 0]);
   map.setPaintProperty(stations, "circle-color", ["case", ["==", ["get", "confidence"], "unknown"],
     css.getPropertyValue("--mode-unknown").trim(), css.getPropertyValue("--diary-stay").trim()]);
   map.setPaintProperty(stations, "circle-stroke-color", stationColor);
   map.setLayoutProperty(stations, "visibility", visibility);
 
-  const rings = "diary-inferred-station-rings";
-  if (ring) {
-    if (!map.getLayer(rings)) {
-      map.addLayer({ id: rings, type: "symbol", source: PATH_SOURCE,
-        filter: ["all", ["==", ["geometry-type"], "Point"], ["has", "station"],
-          ["==", ["get", "confidence"], "inferred"], terminal],
-        layout: { "icon-image": ring, "icon-size": ["/", ["get", "radius"], 5], "icon-allow-overlap": true },
-      });
-    }
-    map.setLayoutProperty(rings, "icon-image", ring);
-  }
-  if (map.getLayer(rings)) map.setLayoutProperty(rings, "visibility", ring ? visibility : "none");
   const stays = "diary-stays";
   if (!map.getLayer(stays)) {
     map.addLayer({ id: stays, type: "circle", source: PATH_SOURCE,

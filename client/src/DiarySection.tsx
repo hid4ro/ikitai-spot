@@ -223,10 +223,6 @@ export function DiarySection({ model, onOpenFirst }: { model: ReturnType<typeof 
                           <Fragment key={i}>
                             {i > 0 && <span aria-hidden="true">›</span>}
                             <span className="diary-transit-line" style={{ "--diary-line-color": diaryTransitLineColor(leg) } as CSSProperties}>{leg.line}</span>
-                            {leg.confidence === "inferred" && <details className="diary-transit-inferred">
-                              <summary>推測</summary>
-                              <span>乗った時刻と場所から推測しました。会話には出てきていません。</span>
-                            </details>}
                             {leg.confidence === "unknown" && <span>経路不明</span>}
                           </Fragment>
                         ))}</div>

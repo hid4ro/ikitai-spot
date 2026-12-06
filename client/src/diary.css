@@ -104,7 +104,4 @@
 .diary-transit-lines { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .diary-transit-line { --line-ink: var(--diary-line-color, var(--mode-train)); color: var(--text); background: color-mix(in srgb, var(--line-ink) 12%, var(--surface));
   border-inline-start: 3px solid var(--line-ink); border-radius: 4px; padding: 1px 6px; font-size: 12px; font-weight: 700; }
-.diary-transit-inferred { color: var(--dim); border: 1px solid var(--border); border-radius: 999px; padding: 0 5px; font-size: 11px; }
 .diary-transit-unknown { color: var(--dim); }
-.diary-transit-inferred summary { cursor: pointer; }
-.diary-transit-inferred[open] { flex-basis: 100%; border-radius: 6px; padding-block: 3px; }
