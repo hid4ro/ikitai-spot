@@ -97,3 +97,15 @@ python docs/diary/scripts/diary_routes.py ORIGINAL_DIR STAGING_DIR \
 `--tracks` は省略できます。各ファイル名は `YYYY-MM-DD.json`、キーは移動開始の
 ISO時刻、値は `[UNIX秒, 緯度, 経度, 精度mまたはnull]` の配列です。
 Markdownのみの試行には `--markdown-only` を使うと `YYYY-MM-DD-input.md` を読みます。
+
+車（`road`）も道路照合に渡します。走行fixがない過去日は、既存の
+`path` に両端があればその2点からローカルの道路網で経路を推定します。
+旧タイルでは車も既存の motor 列を使い、新しいタイルでは
+`motorcar` の通行条件を反映した車用列を使います。どちらの端点も
+得られない区間は、前後に位置の分かる記録があるときだけ地図でつなぎます。
+
+別の資料で裏付けた鉄道区間は、日別の `routes.json` の
+`observedRail` に追加できます。キーは移動開始を UTC の
+`toISOString()` 形式で表した時刻、値は根拠参照付きの `transit` です。
+この場合は重なる記録なし区間があっても鉄道形状を優先し、
+元の欠測とfixは保持します。

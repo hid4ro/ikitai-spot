@@ -1,34 +1,13 @@
-import { diaryModes, type DiaryItem } from "../../shared/diary";
+import { diaryModes, diaryTransitService, type DiaryItem } from "../../shared/diary";
+import { diaryNamedStationPoint, diaryRailStations } from "../../shared/diary-rail-master";
 import { diaryTransitGeometry } from "./diary-transit";
 import type { MapLibreLike } from "./map-helpers.mjs";
 
 export type DiaryFocus = "bike" | number | null;
 type Position = [number, number];
-type Edge = [Position, Position];
 
 const PATH_SOURCE = "diary-path";
 
-
-function returningEdge([a, b]: Edge, previous: Edge[]): boolean {
-  const x = (a[0] + b[0]) / 2;
-  const y = (a[1] + b[1]) / 2;
-  const dx = (b[0] - a[0]) * 85_000;
-  const dy = (b[1] - a[1]) * 111_195;
-  const length = Math.hypot(dx, dy);
-  if (length < 15) return false;
-  return previous.some(([c, d]) => {
-    if (x < Math.min(c[0], d[0]) - 0.0012 || x > Math.max(c[0], d[0]) + 0.0012 ||
-      y < Math.min(c[1], d[1]) - 0.0012 || y > Math.max(c[1], d[1]) + 0.0012) return false;
-    const vx = (d[0] - c[0]) * 85_000;
-    const vy = (d[1] - c[1]) * 111_195;
-    const norm = Math.hypot(vx, vy);
-    if (norm < 15 || dx * vx + dy * vy > -0.6 * length * norm) return false;
-    const px = (x - c[0]) * 85_000;
-    const py = (y - c[1]) * 111_195;
-    const progress = Math.min(1, Math.max(0, (px * vx + py * vy) / (norm * norm)));
-    return Math.hypot(px - progress * vx, py - progress * vy) < 100;
-  });
-}
 
 function unknownConnector(first: Position, last: Position): Position[] {
   const dx=last[0]-first[0];
@@ -39,6 +18,8 @@ function unknownConnector(first: Position, last: Position): Position[] {
   if (!length || scale<0.01) return [first,last];
   const bend=Math.min(length*0.08,0.004);
   return Array.from({length:17},(_,index)=>{
+    if (index === 0) return first;
+    if (index === 16) return last;
     const t=index/16;
     const offset=4*t*(1-t)*bend;
     return [first[0]+dx*t-dy/length*offset/scale,
@@ -51,77 +32,90 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
   const connectors = new Set<string>();
   const connect = (index: number, mode: string, first?: Position, last?: Position) => {
     if (!first || !last) return;
-    const [a, b] = [first, last].map(p => p.map(value => value.toFixed(5)).join(",")).sort();
+    const [a, b] = [first, last].map(p => p.join(",")).sort();
     if (a === b) return;
     const key = a + ";" + b;
     if (connectors.has(key)) return;
     connectors.add(key);
     features.push({
       type: "Feature", geometry: { type: "LineString", coordinates: unknownConnector(first, last) },
-      properties: { index, mode, returning: false, confidence: "unknown" },
+      properties: { index, mode, confidence: "unknown" },
     });
   };
-  const previousRail = new Map<string, Edge[]>();
-  const gaps = items.filter((item) => item.kind === "gap");
-  const overlapsGap = (item: DiaryItem) => gaps.some((gap) =>
-    Date.parse(item.start) < Date.parse(gap.end) && Date.parse(gap.start) < Date.parse(item.end),
-  );
+  let last: Position | undefined;
+  let pending: { index: number; mode: string } | undefined;
+  let afterMove = false;
+  const reach = (index: number, mode: string, point?: Position) => {
+    if (!point) return;
+    connect(pending?.index ?? index, pending?.mode ?? mode, last, point);
+    last = point;
+    pending = undefined;
+  };
   for (const [index, item] of items.entries()) {
-    if (item.kind === "gap") continue;
+    if (item.kind === "gap") {
+      // Never infer a stay or a return home from a recording gap.
+      pending ??= { index, mode: "unknown" };
+      continue;
+    }
     if (item.kind === "stay") {
-      if (item.lat !== null && item.lng !== null) {
-        features.push({ type: "Feature", geometry: { type: "Point", coordinates: [item.lng, item.lat] }, properties: { index } });
+      const point: Position | undefined = item.lat !== null && item.lng !== null
+        ? [item.lng, item.lat] : diaryNamedStationPoint(item.address);
+      if (point) {
+        if (pending || afterMove) reach(index, "unknown", point);
+        last = point;
+        afterMove = false;
+        features.push({ type: "Feature", geometry: { type: "Point", coordinates: point }, properties: { index } });
       }
       continue;
     }
-    if (item.roadRoute) {
+    afterMove = true;
+    if (item.roadRoute?.geometry.length && !item.transit?.legs.length) {
+      reach(index, item.mode, item.path[0]);
       for (const segment of item.roadRoute.geometry) {
+        reach(index, item.mode, segment.coords[0]);
         if (segment.kind === "gap") {
           connect(index, item.mode, segment.coords[0], segment.coords.at(-1));
         } else {
           features.push({
             type: "Feature", geometry: { type: "LineString", coordinates: segment.coords },
-            properties: { index, mode: item.mode, returning: false, confidence: "routed" },
+            properties: { index, mode: item.mode, confidence: "routed" },
           });
         }
+        last = segment.coords.at(-1);
       }
+      reach(index, item.mode, item.path.at(-1));
       continue;
     }
-    if (overlapsGap(item)) continue;
-    if (item.mode === "train" || item.mode === "unknown") {
+    if (item.transit?.legs.length) {
+      if (item.mode === "road") reach(index, item.mode, item.path[0]);
       let drewRoute = false;
       for (const [legIndex, leg] of (item.transit?.legs ?? []).entries()) {
         const geometry = diaryTransitGeometry(leg);
-        if (!geometry) continue;
-        drewRoute = true;
-        const earlier = previousRail.get(geometry.serviceId) ?? [];
-        const serviceEdges: Edge[] = [];
-        for (const line of geometry.lines) {
-          // Split only where the return offset changes. Each run keeps a
-          // continuous dash pattern through the vertices of the rail shape.
-          let run: Position[] = [];
-          let returning = false;
-          const emit = () => {
-            if (run.length < 2) return;
-            features.push({
-              type: "Feature", geometry: { type: "LineString", coordinates: run },
-              properties: { index, mode: item.mode, returning, confidence: "routed" },
-            });
-          };
-          for (let i = 1; i < line.length; i++) {
-            const edge: Edge = [line[i - 1]!, line[i]!];
-            const next = returningEdge(edge, earlier);
-            if (run.length === 0 || next !== returning) {
-              emit();
-              run = [edge[0]];
-              returning = next;
-            }
-            run.push(edge[1]);
-            serviceEdges.push(edge);
+        if (!geometry) {
+          const service = diaryTransitService(leg);
+          const stations = service ? diaryRailStations(service.id) : [];
+          const from = stations.find(station => station.name === leg.from);
+          const to = stations.find(station => station.name === leg.to);
+          if (from && to) {
+            reach(index, item.mode, [from.lng, from.lat]);
+            reach(index, item.mode, [to.lng, to.lat]);
+            drewRoute = true;
           }
-          emit();
+          continue;
         }
-        previousRail.set(geometry.serviceId, [...earlier, ...serviceEdges]);
+        drewRoute = true;
+        reach(index, item.mode, geometry.points[0]);
+        for (const line of geometry.lines) {
+          reach(index, item.mode, line[0]);
+          if (line.length >= 2) {
+            features.push({
+              type: "Feature", geometry: { type: "LineString", coordinates: line },
+              properties: { index, mode: "train", confidence: "routed" },
+            });
+            last = line.at(-1);
+          }
+        }
+        reach(index, item.mode, geometry.points.at(-1));
         geometry.points.forEach((coordinates, i, points) => {
           const endpoint = i === 0 || i === points.length - 1;
           const transfer = (i === 0 && legIndex > 0) ||
@@ -132,10 +126,11 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
           });
         });
       }
-      if (!drewRoute) connect(index, item.mode, item.path[0], item.path.at(-1));
-      continue;
+      if (drewRoute) continue;
     }
-    connect(index, item.mode, item.path[0], item.path.at(-1));
+    reach(index, item.mode, item.path[0]);
+    if (item.path.length >= 2) reach(index, item.mode, item.path.at(-1));
+    else pending ??= { index, mode: item.mode };
   }
   return { type: "FeatureCollection", features };
 }
@@ -159,9 +154,7 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
         id, type: "line", source: PATH_SOURCE,
         filter: ["all", ["==", ["geometry-type"], "LineString"], ["==", ["get", "confidence"], confidence]],
         layout: { "line-cap": "round", "line-join": "round" },
-        paint: { ...(dash ? { "line-dasharray": dash } : {}),
-          ...(confidence === "routed"
-            ? { "line-offset": ["case", ["get", "returning"], 5, 0] } : {}) },
+        paint: dash ? { "line-dasharray": dash } : {},
       });
     }
     map.setLayoutProperty(id, "visibility", visibility);
@@ -199,17 +192,13 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
 }
 
 export function fitDiary(map: MapLibreLike, items: readonly DiaryItem[], focus: DiaryFocus) {
-  const points: Position[] = [];
-  for (const [index, item] of items.entries()) {
-    if (typeof focus === "number" && index !== focus) continue;
-    if (item.kind === "stay" && focus !== "bike" && item.lng !== null && item.lat !== null) {
-      points.push([item.lng, item.lat]);
-    } else if (item.kind === "move" && (focus !== "bike" || item.mode === "bike")) {
-      const route = item.transit?.legs.flatMap((leg) => diaryTransitGeometry(leg)?.lines.flat() ?? []) ?? [];
-      const road = item.roadRoute?.geometry.flatMap(segment => segment.coords);
-      points.push(...(road?.length ? road : route.length ? route : item.path));
-    }
-  }
+  const points = diaryFeatures(items).features.flatMap(feature => {
+    if (typeof focus === "number" && feature.properties.index !== focus) return [];
+    if (focus === "bike" && feature.properties.mode !== "bike") return [];
+    return feature.geometry.type === "Point"
+      ? [feature.geometry.coordinates as Position]
+      : feature.geometry.coordinates as Position[];
+  });
   const first = points[0];
   if (!first) return;
   let [west, south] = first;

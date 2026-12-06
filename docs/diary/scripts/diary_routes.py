@@ -52,13 +52,25 @@ def enrich(day, evidence_dir, tiles, tracks=None, *, markdown_only=False):
     gaps = [(epoch(item["start"]), epoch(item["end"]))
             for item in day.get("items", []) if item["kind"] == "gap"]
     for index, item in enumerate(day.get("items", [])):
-        if item["kind"] != "move" or item["mode"] not in ("bike", "walk"):
+        if item["kind"] != "move" or item["mode"] not in ("bike", "walk", "road"):
+            continue
+        if item.get("transit", {}).get("legs"):
+            # The rail evidence covers part of a mixed move, while its raw
+            # endpoint bounds do not isolate the car portion.
             continue
         points = tracks.get(item["start"], [])
+        path = item.get("path", [])
+        if not points and len(path) >= 2:
+            points = [(epoch(item[key]), lat, lng, None)
+                      for key, (lng, lat) in (("start", path[0]), ("end", path[-1]))]
         if len(points) < 2:
             continue
         try:
-            item["roadRoute"] = road_route(points, gaps, tiles, "motor" if item["mode"] == "bike" else "foot")
+            mode = {"bike": "motor", "road": "car", "walk": "foot"}[item["mode"]]
+            # Known car endpoints support an estimated route even with no
+            # intermediate fixes. Road and bike fix sequences retain gaps.
+            covered_gaps = [] if mode == "car" and len(points) == 2 else gaps
+            item["roadRoute"] = road_route(points, covered_gaps, tiles, mode)
         except Exception:
             print(f"道路経路の推測をスキップしました（区間 {index + 1}）", file=sys.stderr)
     return day

@@ -62,7 +62,7 @@ test("a Markdown-only diary preserves its timeline and hides address annotations
   expect(entry.markdown).toBe(markdown);
 });
 
-test("confirmed and inferred rail use the same presentation, with a reverse offset", () => {
+test("confirmed and inferred rail use the same presentation, with joined geometry", () => {
   const outward = {
     ...ride("08:00", "09:00", "", "", 19),
     kind: "move" as const, mode: "train" as const, modeSource: "rail" as const,
@@ -90,8 +90,8 @@ test("confirmed and inferred rail use the same presentation, with a reverse offs
   ] } };
   expect(saveDiarySchema.safeParse({ ...day, items: [forged] }).success).toBe(false);
   const lines = diaryFeatures([outward, back]).features.filter((feature) => feature.geometry.type === "LineString");
-  expect(lines.some((line) => line.properties.confidence === "routed" && !line.properties.returning && line.geometry.coordinates.length > 2)).toBe(true);
-  expect(lines.some((line) => line.properties.confidence === "routed" && line.properties.returning)).toBe(true);
+  expect(lines.some((line) => line.properties.confidence === "routed" && line.geometry.coordinates.length > 2)).toBe(true);
+  expect(lines.some((line) => line.properties.confidence === "routed" && line.properties.index === 1)).toBe(true);
   const unknown = diaryFeatures([{ ...outward, transit: undefined }]).features[0];
   expect(unknown?.properties.confidence).toBe("unknown");
   const connector = unknown?.geometry.coordinates;
@@ -99,7 +99,8 @@ test("confirmed and inferred rail use the same presentation, with a reverse offs
   expect(connector?.[0]).toEqual(outward.path[0]);
   expect(connector?.at(-1)).toEqual(outward.path.at(-1));
   expect((connector?.[8] as [number, number] | undefined)?.[1]).not.toBe(outward.path[0]?.[1]);
-  expect(diaryFeatures([outward, { kind: "gap", start: jst("08:10"), end: jst("08:20") }]).features).toEqual([]);
+  expect(diaryFeatures([outward, { kind: "gap", start: jst("08:10"), end: jst("08:20") }])
+    .features.some(feature => feature.properties.confidence === "routed")).toBe(true);
 });
 
 test("diary-only station additions retain route order and validate against the diary schema", async () => {
@@ -117,4 +118,19 @@ test("diary-only station additions retain route order and validate against the d
       legs:[{line:"京急本線",lineId:"diary-keikyu-main",from:"品川",to:"新馬場",via:["北品川"],confidence:"inferred"}],
     }},
   ]}).success).toBe(true);
+});
+
+test("road shapes join observed endpoints and offline links remain dotted", () => {
+  const move: DiaryMove = {
+    ...ride("09:00", "09:45", "出発市", "目的市", 10), mode: "road",
+    roadRoute: { basis: { road: 2, gap: 0, snapped: 4, dropped: 0 }, geometry: [
+      { kind: "road", coords: [[139.001, 35], [139.03, 35.01], [139.08, 35]] },
+      { kind: "road", coords: [[139.09, 35], [139.14, 35.01], [139.199, 35]] },
+    ] },
+  };
+  const lines = diaryFeatures([move]).features.filter(feature => feature.geometry.type === "LineString");
+  expect(lines.map(line => line.properties.confidence)).toEqual(["unknown", "routed", "unknown", "routed", "unknown"]);
+  for (let i = 1; i < lines.length; i++) {
+    expect(lines[i - 1]!.geometry.coordinates.at(-1)).toEqual(lines[i]!.geometry.coordinates[0]);
+  }
 });

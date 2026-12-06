@@ -24,11 +24,25 @@ const keikyu: ServiceMasterEntry = {
   verifiedAt:null,verificationStatus:"draft",
 };
 
+// N02 北総線, in the operator's station order from 東松戸 (HS05).
+// https://www.hokuso-railway.co.jp/railway/station/
+const hokusoAfterHigashiMatsudo: StationRef[] = [
+  { id: "diary:HS06", name: "松飛台", lng: 139.95757, lat: 35.775333 },
+  { id: "diary:HS07", name: "大町", lng: 139.97334, lat: 35.77515 },
+  { id: "diary:HS08", name: "新鎌ヶ谷", lng: 139.998355, lat: 35.77961 },
+  { id: "diary:HS09", name: "西白井", lng: 140.031745, lat: 35.78444 },
+  { id: "diary:HS10", name: "白井", lng: 140.054075, lat: 35.78475 },
+  { id: "diary:HS11", name: "小室", lng: 140.076063, lat: 35.787038 },
+  { id: "diary:HS12", name: "千葉ニュータウン中央", lng: 140.116263, lat: 35.80022 },
+];
+
 export const DIARY_RAIL_SERVICES: readonly ServiceMasterEntry[] = [...SERVICE_MASTER,keikyu];
 
 export function diaryRailStations(serviceId: string): readonly StationRef[] {
   if(serviceId===keikyu.id) return [shinagawa,kitashinagawa,shimbamba,aomonoyokocho];
   const ordered=serviceOrderedStations(serviceId);
+  if (serviceId === "hokuso") return ordered.flatMap(station =>
+    station.name === "東松戸" ? [station, ...hokusoAfterHigashiMatsudo] : [station]);
   // https://www.jreast.co.jp/map/pdf/map_tokyo.pdf
   if(serviceId==="yamanote") return ordered.flatMap(station=>{
     if(station.name==="大崎") return [station,gotanda];
@@ -41,4 +55,17 @@ export function diaryRailStations(serviceId: string): readonly StationRef[] {
   // https://www.twr.co.jp/route/tabid/102/Default.aspx
   if(serviceId==="rinkai") return ordered.flatMap(station=>station.name==="品川シーサイド" ? [teleport,station]:[station]);
   return ordered;
+}
+
+export function diaryNamedStationPoint(label: string): [number, number] | undefined {
+  const normalized = label.trim();
+  const stations = DIARY_RAIL_SERVICES.flatMap(service => diaryRailStations(service.id))
+    .filter(station => normalized.endsWith(station.name + "駅"));
+  const longest = Math.max(0, ...stations.map(station => station.name.length));
+  const matches = stations.filter(station => station.name.length === longest);
+  const first = matches[0];
+  if (first && matches.every(station =>
+    Math.hypot(station.lng - first.lng, station.lat - first.lat) <= 0.003)) {
+    return [first.lng, first.lat];
+  }
 }
