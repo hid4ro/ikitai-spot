@@ -1368,6 +1368,28 @@ function StackedProgressBars({
    the chart's visibility are decided by the selected tab's
    records alone. */
 
+function SpotChips({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const measure = useCallback(() => {
+    const strip = ref.current;
+    if (strip) setHasMore(strip.scrollWidth - strip.clientWidth - strip.scrollLeft > 1);
+  }, []);
+
+  useEffect(() => {
+    const strip = ref.current;
+    if (!strip) return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(strip);
+    for (const chip of Array.from(strip.children)) observer.observe(chip);
+    measure();
+    return () => observer.disconnect();
+  }, [children, measure]);
+
+  return <div ref={ref} className="map-stage-chips map-stage-spot-chips"
+    data-more={hasMore || undefined} onScroll={measure}>{children}</div>;
+}
+
 /* The 制覇グラフ block under the fill map: overall donuts for
    municipalities and lines, per-prefecture municipality bars,
    per-operator line bars (only operators with at least one ridden
@@ -6922,16 +6944,19 @@ function VisitedMapSection({
             {nearestSpot === null ? "位置を取り直すと近い順に並びます" :
               <><b>{currentTown?.name}</b><span>行きたい所まで あと{formatDistanceKm(nearestSpot)}</span></>}
           </div>}
-          {variant === "municipalities" && currentTown && <div className="map-stage-here">
-            <button type="button" aria-label="今いる市区町村に合わせる" onClick={() => void frameCurrentMunicipality()}>
-              <b>{currentTown.name}</b> {currentTownRecord ? `は記録済み　${currentTownRecord.visitedOn}から` : "はまだです"}
-            </button>
-            {!currentTownRecord && <button type="button" onClick={() => {
-              setVName(currentTown.name);
-              setVPrefecture(currentTown.prefecture);
-              setShowVisitedForm(true);
-              if (sheetLevel === 0) onSheetLevel(1);
-            }}>記録する</button>}
+          {variant === "municipalities" && <div className="map-stage-here map-stage-town-status">
+            <b>行った市区町村 {totalVisited.toLocaleString()}／{JAPAN_MUNICIPALITY_TOTAL.toLocaleString()}</b>
+            {currentTown && <>
+              <button type="button" aria-label="今いる市区町村に合わせる" onClick={() => void frameCurrentMunicipality()}>
+                <b>{currentTown.name}</b> {currentTownRecord ? `は記録済み　${currentTownRecord.visitedOn}から` : "はまだです"}
+              </button>
+              {!currentTownRecord && <button type="button" onClick={() => {
+                setVName(currentTown.name);
+                setVPrefecture(currentTown.prefecture);
+                setShowVisitedForm(true);
+                if (sheetLevel === 0) onSheetLevel(1);
+              }}>記録する</button>}
+            </>}
           </div>}
           {variant === "lines" && <div className="map-stage-here">
             <b>{currentTown?.name}</b><span>近くでまだ乗っていない路線 {nearbyUnridden ?? "—"}</span>
@@ -7352,14 +7377,19 @@ function VisitedMapSection({
               <p className="text-xs text-[var(--dim)]">路線は乗った区間の距離です。分母は全国の全路線の総延長（国土数値情報の形状から計算・26,903.9km）で、区間が分からない記録は薄い線で描き、距離には数えません</p>
             </details>}
             {variant === "municipalities" && <>
-              <h3>近くのまだの所</h3>
+              <div className="map-stage-town-heading">
+                <h3>近くのまだの所</h3>
+                <button type="button" className="map-stage-chip" onClick={() => {
+                  document.getElementById("map-stage-charts")?.scrollIntoView({ block: "start",
+                    behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+                }}>都道府県別</button>
+              </div>
               {nearbyTowns.length ? <ul>{nearbyTowns.map(({ town, km }) =>
                 <li key={`${town.prefecture}|${town.name}`}>
                   <button type="button" className="map-stage-card" onClick={() => focusUnvisitedMunicipality(town)}>
                     <b>{town.name}</b><span className="map-stage-distance">{formatDistanceKm(km)}</span>
                   </button>
-                </li>)}</ul> : <p>現在地から近い市区町村を確認できません</p>}
-              <h3>都道府県別</h3>
+                </li>)}</ul> : <p className="map-stage-town-note">現在地から近い市区町村を確認できません</p>}
             </>}
             {variant === "lines" && <div className="map-stage-chips">
               {([["ridden", "乗った"], ["unridden", "まだ"], ["operators", "事業者別"]] as const).map(([id, label]) =>
@@ -10757,7 +10787,7 @@ export function App() {
                   menuRef.current?.showModal();
                 }}>追加</button>
               </div>
-              <div className="map-stage-chips">
+              <SpotChips>
                 <button type="button" aria-expanded={filterOpen} onClick={() => setFilterOpen((value) => !value)}>
                   絞り込み {[filter !== "all", memoOnly, listFilter, tagFilter, search, sortChoice !== "default"].filter(Boolean).length}
                 </button>
@@ -10765,7 +10795,7 @@ export function App() {
                 <button type="button" aria-pressed={sortChoice !== "default"} onClick={() => selectSort(sortChoice === "default" ? "map" : "default")}>近い順</button>
                 {allTags.map((tag) => <button key={tag.name} type="button" aria-pressed={tagFilter === tag.name}
                   onClick={() => { setTagFilter(tagFilter === tag.name ? null : tag.name); setPage(0); }}>{tag.name}（{tag.total}）</button>)}
-              </div>
+              </SpotChips>
               <div className="map-stage-filters" data-open={filterOpen}>
                 <div className="map-stage-search">
                   <label htmlFor="spot-search" className="sr-only">スポットを検索</label>
@@ -10930,26 +10960,26 @@ export function App() {
                 <p className="mt-2 text-sm text-[var(--dim)]">Pixelの位置を確認中…</p>
               )}
               {sortChoice === "device" && deviceNotice && !distanceActive && (
-                <div className="mt-2 rounded-[var(--radius)] bg-[var(--signal-bg)] p-3 text-sm" role="alert">
-                  <p>
+                <div className="map-stage-location-notice" role="alert">
+                  <div className="map-stage-location-band"><p>
                     {deviceNotice.kind === "stale"
                       ? `Pixelの位置が古いため（${new Date(deviceNotice.at).toLocaleString("ja-JP")}に取得）、並び替えは行っていません。`
                       : deviceNotice.kind === "error"
                         ? "Pixelの位置を確認できませんでした。並び替えは行っていません。"
                         : "Pixelの位置がまだ保存されていません。並び替えは行っていません。"}
-                  </p>
-                  <div className="mt-2 flex flex-wrap gap-2">
+                  </p></div>
+                  <div className="map-stage-location-actions">
                     <button
                       type="button"
                       onClick={() => acquireDeviceOrigin("spots")}
-                      className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 font-medium"
+                      className="map-stage-chip"
                     >
                       もう一度確認する
                     </button>
                     <button
                       type="button"
                       onClick={() => selectSort("map")}
-                      className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 font-medium"
+                      className="map-stage-chip"
                     >
                       地図の中心から近い順で並べ替える
                     </button>

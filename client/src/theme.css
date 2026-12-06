@@ -372,12 +372,24 @@
 .map-stage-progress { height: 6px; border-radius: 3px; background: var(--surface-alt); margin-bottom: 12px; overflow: hidden; }
 .map-stage-progress i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 .map-stage-chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; align-items: center; min-height: 44px; margin-bottom: 10px; white-space: nowrap; }
-.map-stage-chips button {
+.map-stage-chips button, .map-stage-chip {
   position: relative; height: 32px; border-radius: 999px; border: 1px solid var(--border);
   background: var(--surface); padding: 0 12px; font-size: 13px; display: inline-flex; align-items: center; gap: 4px; flex: none;
 }
-.map-stage-chips button::before { content: ""; position: absolute; inset: -6px 0; }
+.map-stage-chips button::before, .map-stage-chip::before { content: ""; position: absolute; inset: -6px 0; }
 .map-stage-chips button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--text); font-weight: 700; }
+.map-stage-spot-chips[data-more="true"] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}
+.map-stage-location-notice { margin-block: 8px 10px; }
+.map-stage-location-band { background: var(--accent-soft); border-radius: 12px; padding: 8px 12px; font-size: 13px; }
+.map-stage-location-band p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.map-stage-location-actions { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.map-stage-location-actions .map-stage-chip { flex: 0 1 auto; min-width: 0; height: auto; min-height: 32px; text-align: start; }
+.map-stage-town-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.map-stage-town-heading h3 { font-size: 13px; font-weight: 600; color: var(--ink-2, var(--text)); }
+.map-stage-town-note { font-size: 13px; color: var(--ink-3, var(--dim)); }
+.map-stage-town-status { flex-wrap: wrap; gap: 2px 10px; }
 .map-stage-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px;
   width: 100%; min-height: 40px; display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 10px;
@@ -464,4 +476,14 @@
   .map-stage-map :is(.map-stage-controls, .map-stage-fab.map-stage-menu-button, .map-stage-here) {
     margin-right: var(--map-attribution-right);
   }
+}
+
+@media (width < 900px) {
+  .map-stage-map .maplibregl-ctrl-bottom-right,
+  .map-stage-map .map-stage-attribution {
+    left: 12px;
+    right: auto;
+    bottom: calc(var(--sheet-visible) + 64px);
+  }
+  .map-stage-map .maplibregl-ctrl-bottom-right .maplibregl-ctrl { float: left; margin: 0; }
 }

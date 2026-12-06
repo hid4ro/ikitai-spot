@@ -91,6 +91,7 @@ export function DiarySection({ model, onOpenFirst }: { model: ReturnType<typeof 
   const queryClient = useQueryClient();
   const { days, diary, entry, items, focus, setFocus, date, through, today, pick } = model;
   const selectedDay = useRef<HTMLButtonElement>(null);
+  const dateStrip = useRef<HTMLDivElement>(null);
   const [calendar, setCalendar] = useState(false);
   const [address, setAddress] = useState<number | null>(null);
   const [copied, setCopied] = useState<string>();
@@ -111,10 +112,21 @@ export function DiarySection({ model, onOpenFirst }: { model: ReturnType<typeof 
   });
 
   useEffect(() => {
-    selectedDay.current?.scrollIntoView({ block: "nearest", inline: "center" });
     setAddress(null);
     setCopied(undefined);
   }, [date]);
+
+  useEffect(() => {
+    const strip = dateStrip.current;
+    const day = selectedDay.current;
+    if (!strip || !day) return;
+    const target = day.getBoundingClientRect();
+    const viewport = strip.getBoundingClientRect();
+    strip.scrollTo({
+      left: strip.scrollLeft + target.left - viewport.left + (target.width - viewport.width) / 2,
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    });
+  }, [date, through, today]);
 
   const pickDate = (day: string) => {
     pick(day);
@@ -136,7 +148,7 @@ export function DiarySection({ model, onOpenFirst }: { model: ReturnType<typeof 
   return (
     <section aria-label="日記" className="diary-panel">
       <div className="diary-dates">
-        <div className="diary-date-strip" aria-label="日記の日付">
+        <div ref={dateStrip} className="diary-date-strip" aria-label="日記の日付">
           {Array.from({ length: 30 }, (_, index) => diaryDateOffset(through, index - 29)).map((day) => {
             const meta = dayByDate.get(day);
             const value = new Date(day);
