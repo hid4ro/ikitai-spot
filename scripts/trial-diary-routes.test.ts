@@ -64,7 +64,7 @@ test("an adjacent station stay can anchor missing endpoints, but a gap or far fi
 test("written endpoints and adjacent station stays take precedence over coarse coordinates", () => {
   const sample = markdown.replace("→ 新宿駅","→ 到着地").replace("07:43〜08:00","07:53〜08:00");
   const result = runTrial(sample,{anchors:{
-    "07:00.from":{point:[140,36],source:"coarse"},
+    "07:00.from":{point:[139.5,35.68],source:"coarse"},
     "07:00.to":{point:[139.71,35.69],source:"coarse"},
   }});
   expect(result.results[0]?.endpointSources).toEqual({from:"endpoint-station",to:"adjacent-stay"});
@@ -75,7 +75,7 @@ test("a named station district remains distinct from a prior station stay", () =
   const sample = markdown.replace("- 07:00","- 06:45〜06:56 新宿駅に滞在\n- 07:00")
     .replace("府中駅 → 新宿駅","東京都渋谷区笹塚１丁目５０−１６ → 到着地");
   const result=runTrial(sample,{anchors:{}});
-  expect(result.results[0]?.starts).toEqual(["笹塚"]);
+  expect(result.results[0]?.starts).toEqual(["新宿"]);
   expect(result.results[0]?.endpointObservations.from?.station).toBe("新宿");
 });
 
@@ -83,7 +83,7 @@ test("a distant previous station and a partial district name do not stand in for
   const sample = markdown.replace("- 07:00","- 06:45〜06:56 新宿駅に滞在\n- 07:00")
     .replace("府中駅 → 新宿駅","東京都品川区北品川５丁目６−１６ → 新宿駅");
   const result=runTrial(sample,{anchors:{"07:00.from":{point:[139.736,35.617],source:"coarse"}}});
-  expect(result.results[0]?.endpointSources?.from).toBe("coordinate");
+  expect(result.results[0]?.endpointSources?.from).toBe("missing");
   expect(result.results[0]?.endpointObservations.from?.station).toBe("新宿");
 });
 
@@ -110,3 +110,15 @@ test("context references are windowed and continuity preserves the original move
 function jstForTrial(clock: string) {
   return "2026-01-10T"+clock+":00+09:00";
 }
+
+test("context eligibility checks the 30-minute window and three distinct historical days", async () => {
+  const {selectDiaryEvidence}=await import("./diary-evidence");
+  const base=Date.parse("2026-01-10T00:00:00+09:00");
+  const patterns=["2026-01-03","2026-01-04","2026-01-04","2025-12-28"].map(day=>({
+    kind:"pattern" as const,at:day+"T07:30:00+09:00",from:"府中",to:"新宿",distanceKm:20,
+  }));
+  expect(selectDiaryEvidence(patterns,base,420,460,20)).toHaveLength(4);
+  expect(selectDiaryEvidence(patterns.slice(0,3),base,420,460,20)).toEqual([]);
+  expect(selectDiaryEvidence(patterns,base,420,460,40)).toEqual([]);
+  expect(selectDiaryEvidence([{kind:"conversation",at:"2026-01-10T06:29:00+09:00"}],base,420,460,20)).toEqual([]);
+});

@@ -1,6 +1,7 @@
 import { SERVICE_MASTER, serviceIsLoop, serviceOrderedStations } from "../shared/service-master";
 import { diaryTransitGeometry } from "../client/src/diary-transit";
 import { haversineKm, type LngLat } from "../client/src/line-geometry";
+import { selectDiaryEvidence, type ContextEvidence } from "./diary-evidence";
 
 type Row = { id: string; start: number; end: number; kind: "move" | "stay" | "gap"; text: string;
   from?: string; to?: string; displayKm?: number };
@@ -8,8 +9,6 @@ type Leg = { line: string; lineId: string; from: string; to: string; via: string
 type Candidate = { legs: Leg[]; min: number; max: number; matches: number };
 export type Anchor = { point: LngLat; source: string; uncertaintyM?: number; precision?: "fix" | "address" | "facility" | "locality" };
 type AddressAnchor = Anchor & { address: string; precision: "fix" | "address" | "facility" | "locality" };
-type ContextEvidence = { kind: "conversation" | "transcript" | "calendar" | "pattern";
-  at: string; ref?: string; stations?: string[]; lines?: string[] };
 export type RunOptions = { anchors: Record<string, Anchor>; excluded?: string[]; addresses?: AddressAnchor[];
   context?: ContextEvidence[] };
 
@@ -81,38 +80,41 @@ function endpointObservation(rows: Row[], row: Row, side: "from" | "to") {
   return { row:neighbor.id, station:stationMatches[0]!, minutes:delta };
 }
 
-function endpointCandidates(text: string, anchor?: Anchor, observation?: ReturnType<typeof endpointObservation>) {
-  const explicit = namedStations(text);
-  const district = stationDistrict(text);
-  const distance = (station: typeof stations[number]) =>
-    anchor ? haversineKm(anchor.point,[station.lng,station.lat]) : 0;
-  const precise = anchor?.precision === "fix" || anchor?.precision === "address";
-  if (explicit.length) return {
-    source: "endpoint-station",
-    entries: explicit.filter(s=>!precise || distance(s)<=0.8).map(station=>({station, km:precise ? distance(station):0})),
-  };
-  if (district.length) return {
-    source: "endpoint-district",
-    entries: district.filter(s=>!precise || distance(s)<=0.8).map(station=>({station, km:precise ? distance(station):0})),
-  };
-  // A nearby stay can outweigh a coarse point, but a distant stay may be
-  // the preceding outing. Keep it as context when even the uncertainty
-  // around the endpoint cannot bring the station within walking range.
-  const observationLimitKm = 0.8 + (precise ? 0 : (anchor?.uncertaintyM ?? 1000) / 1000);
-  if (observation && distance(observation.station) <= observationLimitKm) return {
-    source: "adjacent-stay", entries:[{station:observation.station,km:precise ? distance(observation.station):0}],
-  };
-  return {
-    source: anchor ? "coordinate" : "missing",
-    entries: anchor ? stations.map(station=>({station,km:distance(station)})).filter(({km})=>km<=0.8) : [],
-  };
+function endpointCandidates(text: string, side: "from" | "to", anchor?: Anchor,
+  observation?: ReturnType<typeof endpointObservation>, context: ContextEvidence[] = []) {
+  const precise=anchor?.precision==="fix" || anchor?.precision==="address";
+  const distance=(station: typeof stations[number])=>anchor ? haversineKm(anchor.point,[station.lng,station.lat]):0;
+  const places=(names:string[])=>stations.filter(s=>names.includes(s.name));
+  const pick=(source:string, entries:typeof stations)=>({source,
+    entries: entries.filter(s=>!anchor || distance(s)<=(precise ? 0.8 : 3))
+      .map(station=>({station,km: precise ? distance(station) : 0})),
+  });
+  const explicit=namedStations(text);
+  if(explicit.length) return pick("endpoint-station",explicit);
+  // Preserve an explicitly written station even when the current master lacks it.
+  if (/(?:^|[\s(、])[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]+駅/u.test(text.replace(/道の駅/g,""))) {
+    return pick("station-not-in-master",[]);
+  }
+  if(observation && (!anchor || distance(observation.station)<=3)) return pick("adjacent-stay",[observation.station]);
+  const spoken=places(context.filter(c=>c.kind==="conversation"||c.kind==="transcript").flatMap(c=>c[side]?[c[side]!]:[]));
+  if(spoken.length) return pick("spoken",spoken);
+  const fixNear=precise?stations.filter(s=>distance(s)<=0.3):[];
+  if(fixNear.length) return pick("fix-300m",fixNear);
+  const pattern=places(context.filter(c=>c.kind==="pattern").flatMap(c=>c[side]?[c[side]!]:[]));
+  const calendar=side==="to" ? places(context.filter(c=>c.kind==="calendar").flatMap(c=>c.to?[c.to]:[])) : [];
+  const corroborating=new Set([...stationDistrict(text),...pattern,...calendar].map(s=>s.id));
+  const fixSupported=precise?stations.filter(s=>distance(s)<=0.8 && corroborating.has(s.id)):[];
+  if(fixSupported.length) return pick("fix-800m-supported",fixSupported);
+  if(pattern.length) return pick("pattern",pattern);
+  if(calendar.length) return pick("calendar",calendar);
+  return pick("missing",[]);
 }
 
 function candidates(from: string, to: string, fromAnchor: Anchor | undefined, toAnchor: Anchor | undefined,
   minutes: number, materials: Row[], fromObservation?: ReturnType<typeof endpointObservation>,
   toObservation?: ReturnType<typeof endpointObservation>, context: ContextEvidence[] = []) {
-  const fromCandidates=endpointCandidates(from,fromAnchor,fromObservation);
-  const toCandidates=endpointCandidates(to,toAnchor,toObservation);
+  const fromCandidates=endpointCandidates(from,"from",fromAnchor,fromObservation,context);
+  const toCandidates=endpointCandidates(to,"to",toAnchor,toObservation,context);
   const starts=fromCandidates.entries, ends=toCandidates.entries;
   const words=materials.map((r)=>r.text);
   const referencedLines = new Set(network.filter(({service})=>words.some((w)=>[service.displayName,...service.ledgerNames].some((n)=>w.includes(n)))).map(n=>n.service.id));
@@ -197,10 +199,7 @@ export function runTrial(markdown: string, options: RunOptions) {
     const fromObservation=endpointObservation(rows,row,"from");
     const toObservation=endpointObservation(rows,row,"to");
     const evidence=rows.filter(r=>r.kind!=="gap" && r.start<=row.end+60 && r.end>=row.start-60);
-    const context=(options.context??[]).filter(item=>{
-      const at=(Date.parse(item.at)-dayBase)/60_000;
-      return at>=row.start-60 && at<=row.end+60;
-    });
+    const context=selectDiaryEvidence(options.context??[],dayBase,row.start,row.end,row.displayKm??0);
     const ignored=options.excluded?.includes(row.id) ?? false;
     const result=ignored?null:candidates(row.from??"",row.to??"",from,to,row.end-row.start,evidence,fromObservation,toObservation,context);
     return {id:row.id,ignored,recordedStations:{from:namedStations(row.from??"").map(s=>s.name),
