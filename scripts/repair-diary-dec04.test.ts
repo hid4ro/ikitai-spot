@@ -7,7 +7,7 @@ test("12/4 repair preserves fixes, draws three rail legs, and only locates suppo
   const date = "2026-12-04";
   const jst = (clock: string) => date + "T" + clock + ":00+09:00";
   const entry = diaryEntrySchema.parse({
-    date, markdown: "- 04:15〜06:05 移動: 勤務先 → 自宅", status: "ok",
+    date, markdown: "- 04:15〜06:05 移動: 勤務先 → 東京都府中市のテスト住所。端末の住所を採用", status: "ok",
     generatedAt: null, coverage: null, digest: null, firsts: [],
     items: [
       { kind: "move", start: jst("04:15"), end: jst("06:05"), mode: "train", modeSource: "rail",
@@ -27,6 +27,21 @@ test("12/4 repair preserves fixes, draws three rail legs, and only locates suppo
   expect(repair.items?.[3]).toMatchObject({ lat: null, lng: null });
   expect(diaryFeatures(repair.items ?? []).features.some(feature =>
     feature.geometry.type === "LineString" && feature.properties.confidence === "routed")).toBe(true);
+  const repairedMove = repair.items?.[0];
+  if (repairedMove?.kind !== "move" || !repairedMove.transit) throw new Error("missing repair fixture");
+  const ledgerTransit = { ...repairedMove.transit, basis: "ledger" as const,
+    legs: repairedMove.transit.legs.map(leg => leg.lineId === "yamanote"
+      ? { ...leg, via: ["五反田", "目黒", "恵比寿", "渋谷", "原宿"] } : leg),
+  };
+  const existing = repairDec04({ ...entry, items: [
+    { ...repairedMove, transit: ledgerTransit }, ...entry.items.slice(1),
+  ] });
+  expect(existing.items?.[0]).toMatchObject({ transit: ledgerTransit });
+  const [movement, gap, home, other] = entry.items;
+  const noHome = repairDec04({ ...entry, items: [
+    movement, gap, { ...other, start: jst("06:50"), end: jst("06:59") }, home,
+  ] });
+  expect(noHome.items?.[3]).toMatchObject({ lat: null, lng: null });
   expect(auditSavedDiaries({ [date]: { entry } }).find(row => row.date === date)).toMatchObject({
     legacy: true, twoPoint: 1, stays: 2, locatedStays: 0,
   });

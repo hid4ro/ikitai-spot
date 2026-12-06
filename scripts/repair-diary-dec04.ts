@@ -22,15 +22,20 @@ export function repairDec04(input: unknown) {
     Math.floor(Date.parse(item.end) / 60_000) === end / 60_000);
   const move = matching[0];
   if (matching.length !== 1 || move?.kind !== "move") throw new Error("04:15〜06:05の電車移動を一意に特定できません");
-  if (!transit.legs.every(leg => diaryTransitGeometry(leg))) throw new Error("3区間の路線形状が揃いません");
+  if (!move.transit && !transit.legs.every(leg => diaryTransitGeometry(leg))) {
+    throw new Error("3区間の路線形状が揃いません");
+  }
 
-  // The original timeline identifies this movement's destination as home.
-  const returnsHome = entry.markdown.split("\n").some(line => /^- 04:15[〜～]06:05 .* → 自宅/.test(line));
-  const home = returnsHome ? move.path.at(-1) : undefined;
+  // Recording gaps may separate the arrival and the first observed stay.
+  // Any intervening movement or other stay rules out using this fix as home.
+  const arrival = Date.parse(move.end);
+  const next = entry.items.filter(item => item.kind !== "gap" && Date.parse(item.start) >= arrival)
+    .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))[0];
+  const home = next?.kind === "stay" && next.isHome ? move.path.at(-1) : undefined;
   const items = entry.items.map(item => {
-    if (item === move) return { ...move, transit };
+    if (item === move) return move.transit ? move : { ...move, transit };
     if (item.kind !== "stay" || (item.lat !== null && item.lng !== null)) return item;
-    const point = item.isHome && Date.parse(item.start) >= end ? home :
+    const point = item.isHome && Date.parse(item.start) >= arrival ? home :
       diaryNamedStationPoint(item.address) ?? diaryNamedStationPoint(item.place);
     return point ? { ...item, lng: point[0], lat: point[1] } : item;
   });
