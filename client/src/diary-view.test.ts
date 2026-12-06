@@ -101,3 +101,20 @@ test("confirmed and inferred rail use the same presentation, with a reverse offs
   expect((connector?.[8] as [number, number] | undefined)?.[1]).not.toBe(outward.path[0]?.[1]);
   expect(diaryFeatures([outward, { kind: "gap", start: jst("08:10"), end: jst("08:20") }]).features).toEqual([]);
 });
+
+test("diary-only station additions retain route order and validate against the diary schema", async () => {
+  const {diaryRailStations}=await import("../../shared/diary-rail-master");
+  const {serviceOrderedStations}=await import("../../shared/service-master");
+  expect(diaryRailStations("yamanote").map(s=>s.name).slice(0,9))
+    .toEqual(["品川","大崎","五反田","目黒","恵比寿","渋谷","原宿","新宿","池袋"]);
+  expect(diaryRailStations("rinkai").map(s=>s.name)).toContain("東京テレポート");
+  expect(diaryRailStations("diary-keikyu-main").map(s=>s.name))
+    .toEqual(["品川","北品川","新馬場","青物横丁"]);
+  expect(serviceOrderedStations("yamanote").some(s=>s.name==="原宿")).toBe(false);
+  expect(saveDiarySchema.safeParse({date:"2026-01-10",markdown:"fixture",items:[
+    {...ride("08:00","08:20","","",2),mode:"train",transit:{
+      version:1,confidence:"inferred",basis:"geo-time",sources:[],
+      legs:[{line:"京急本線",lineId:"diary-keikyu-main",from:"品川",to:"新馬場",via:["北品川"],confidence:"inferred"}],
+    }},
+  ]}).success).toBe(true);
+});

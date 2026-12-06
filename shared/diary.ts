@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SERVICE_MASTER, serviceById, serviceOrderedStations } from "./service-master";
+import { DIARY_RAIL_SERVICES, diaryRailStations } from "./diary-rail-master";
 
 export const diaryDateSchema = z.iso.date();
 const instant = z.iso.datetime({ offset: true });
@@ -23,12 +23,12 @@ const transitLeg = z.object({
 export type TransitLeg = z.infer<typeof transitLeg>;
 
 export function diaryTransitService(leg: TransitLeg) {
-  const candidates = leg.lineId
-    ? [serviceById(leg.lineId)].filter((service) => service !== undefined)
-    : SERVICE_MASTER.filter((service) => service.displayName === leg.line);
+  const candidates = DIARY_RAIL_SERVICES.filter(service =>
+    (leg.lineId === undefined || leg.lineId === service.id) && service.displayName === leg.line);
+
   const matching = candidates.filter((service) => {
     if (service.displayName !== leg.line || leg.from === leg.to) return false;
-    const names = new Set(serviceOrderedStations(service.id).map((station) => station.name));
+    const names = new Set(diaryRailStations(service.id).map((station) => station.name));
     return [leg.from, ...leg.via, leg.to].every((name) => names.has(name));
   });
   return matching.length === 1 ? matching[0] : undefined;

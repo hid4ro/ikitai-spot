@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
-import { SERVICE_MASTER, serviceOrderedStations } from "../shared/service-master";
+import { DIARY_RAIL_SERVICES, diaryRailStations } from "../shared/diary-rail-master";
 import { readTimeline } from "./trial-diary-routes";
 
-const master = new Set(SERVICE_MASTER.flatMap(service => serviceOrderedStations(service.id))
+const master = new Set(DIARY_RAIL_SERVICES.flatMap(service => diaryRailStations(service.id))
   .map(station => station.name));
 
 export function auditStationCoverage(diaries: { date: string; markdown: string }[]) {

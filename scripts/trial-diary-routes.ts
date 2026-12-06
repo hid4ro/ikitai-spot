@@ -1,4 +1,5 @@
-import { SERVICE_MASTER, serviceIsLoop, serviceOrderedStations } from "../shared/service-master";
+import { serviceIsLoop } from "../shared/service-master";
+import { DIARY_RAIL_SERVICES, diaryRailStations } from "../shared/diary-rail-master";
 import { diaryTransitGeometry } from "../client/src/diary-transit";
 import { haversineKm, type LngLat } from "../client/src/line-geometry";
 import { selectDiaryEvidence, type ContextEvidence } from "./diary-evidence";
@@ -32,8 +33,8 @@ function resolveAnchor(addresses: AddressAnchor[], text: string, fallback?: Anch
   return best;
 }
 const clock = (h: string, m: string) => (+h + (+h < 4 ? 24 : 0)) * 60 + +m;
-const network = SERVICE_MASTER.map((service) => ({
-  service, stations: serviceOrderedStations(service.id), loop: serviceIsLoop(service.id),
+const network = DIARY_RAIL_SERVICES.map((service) => ({
+  service, stations: diaryRailStations(service.id), loop: serviceIsLoop(service.id),
 })).filter(({ stations }) => stations.length >= 2);
 const stations = [...new Map(network.flatMap((n) => n.stations).map((s) => [s.id,s])).values()];
 

@@ -1,5 +1,6 @@
 import { diaryTransitService, type TransitLeg } from "../../shared/diary";
-import { serviceIsLoop, serviceOrderedStations } from "../../shared/service-master";
+import { serviceIsLoop } from "../../shared/service-master";
+import { diaryRailStations } from "../../shared/diary-rail-master";
 import { RIDDEN_LINE_GEOMETRIES } from "./assets/visited-lines";
 import { buildServicePath, clipServicePath, type LngLat, type ServicePath } from "./line-geometry";
 
@@ -15,7 +16,7 @@ export function diaryTransitGeometry(leg: TransitLeg) {
   if (leg.confidence === "unknown") return;
   const service = diaryTransitService(leg);
   if (!service) return;
-  const ordered = serviceOrderedStations(service.id);
+  const ordered = diaryRailStations(service.id);
   const loop = serviceIsLoop(service.id);
   const stations = loop ? ordered.slice(0, -1) : ordered;
   const selected = [leg.from, ...leg.via, leg.to].map((name) => stations.findIndex((station) => station.name === name));
