@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   diaryDateOffset, diaryModeMinutes, diaryModes, itemMinutes, saveDiarySchema,
@@ -110,8 +110,26 @@ export function DiarySection({ model, onOpenFirst }: { model: ReturnType<typeof 
     onError() {},
   });
 
+  useLayoutEffect(() => {
+    const button = selectedDay.current;
+    const strip = button?.parentElement;
+    if (!button || !strip) return;
+
+    const center = () => {
+      if (!strip.clientWidth) return;
+      const dayCenter = button.getBoundingClientRect().left + button.offsetWidth / 2;
+      const stripCenter = strip.getBoundingClientRect().left + strip.clientWidth / 2;
+      strip.scrollTo({
+        left: strip.scrollLeft + dayCenter - stripCenter,
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+      });
+    };
+    const observer = new ResizeObserver(center);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [date, through]);
+
   useEffect(() => {
-    selectedDay.current?.scrollIntoView({ block: "nearest", inline: "center" });
     setAddress(null);
     setCopied(undefined);
   }, [date]);

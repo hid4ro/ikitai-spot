@@ -1,8 +1,21 @@
 .diary-panel { padding-block: 12px 24px; color: var(--text); font-size: 15px; line-height: 1.55; font-variant-numeric: tabular-nums; }
 .diary-panel button, .diary-panel input, .diary-panel summary { min-height: 40px; }
 .diary-dates { display: flex; align-items: stretch; gap: 8px; margin-block-end: 12px; }
-.diary-date-strip { min-width: 0; display: flex; flex: 1; gap: 4px; overflow-x: auto; padding: 4px; }
-.diary-date-strip button { flex: 0 0 42px; border: 1px solid var(--border); border-radius: 10px; padding: 4px 0; display: grid; justify-items: center; font-size: 12px; color: var(--dim); }
+.diary-date-strip {
+  --day-width: 42px;
+  --day-gap: 4px;
+  --date-gutter: 16px;
+  --whole-days-per-side: round(down, calc(50% - var(--date-gutter) - var(--day-width) / 2), calc(var(--day-width) + var(--day-gap)));
+  min-width: 0; display: flex; flex: 1; gap: var(--day-gap); overflow-x: auto;
+  padding-block: 4px; padding-inline: var(--date-gutter); scroll-padding-inline: var(--date-gutter); scrollbar-width: none;
+  clip-path: inset(0 var(--date-gutter));
+  clip-path: inset(0 calc(50% - var(--day-width) / 2 - var(--whole-days-per-side) - 3px));
+}
+/* The first and last day can also sit at the center of the strip. */
+.diary-date-strip::before, .diary-date-strip::after {
+  content: ""; flex: 0 0 max(0px, calc(50% - var(--day-width) / 2 - var(--day-gap)));
+}
+.diary-date-strip button { flex: 0 0 var(--day-width); border: 1px solid var(--border); border-radius: 10px; padding: 4px 0; display: grid; justify-items: center; font-size: 12px; color: var(--dim); }
 .diary-date-strip button strong { color: var(--text); font-size: 16px; }
 .diary-date-strip button[data-missing] { border-style: dashed; }
 .diary-date-strip button[aria-current] { background: var(--accent-soft); border-color: var(--accent); }
