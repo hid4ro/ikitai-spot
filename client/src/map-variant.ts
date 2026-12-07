@@ -104,7 +104,7 @@ export function variantPaintOps(variant: RecordMapVariant): {
       {
         layer: "visited-areas-outline",
         name: "line-opacity",
-        value: municipalitiesHero ? OUTLINE_OPACITY_HERO : OUTLINE_OPACITY_GHOST,
+        value: municipalitiesHero || diary ? OUTLINE_OPACITY_HERO : OUTLINE_OPACITY_GHOST,
       },
       /* Ridden lines: casing, color core, thin unknown. */
       {
@@ -180,8 +180,12 @@ export function variantPaintOps(variant: RecordMapVariant): {
         name: "visibility",
         value: spotsHero || diary ? "none" : "visible",
       },
+      // Unvisited outlines omit every ledger municipality. Keep its
+      // companion outline visible in diary mode to avoid holes in coverage.
+      { layer: "visited-areas-outline", name: "visibility", value: "visible" },
+      { layer: "unvisited-areas-outline", name: "visibility", value: "visible" },
       ...[
-        "visited-areas-fill", "visited-areas-outline", "visited-fill-circle",
+        "visited-areas-fill", "visited-fill-circle",
         "visited-lines-casing", "visited-lines-color", "visited-lines-unknown",
         "visited-focus-fill", "visited-focus-fill-only", "visited-focus-outline", "visited-focus-circle",
         "visited-focus-outer-outline", "designated-city-focus-wards-outline",
