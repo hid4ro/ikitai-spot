@@ -43,7 +43,13 @@ test("diary layer switching hides and restores the other overlays", () => {
   expect(visibility("municipalities", "visited-areas-fill")).toBe("visible");
   expect(visibility("diary", "visited-areas-outline")).toBe("visible");
   expect(visibility("municipalities", "visited-areas-outline")).toBe("visible");
-  expect(visibility("diary", "unvisited-areas-outline")).not.toBe("none");
+  expect(visibility("spots", "visited-areas-outline")).toBe("visible");
+  for (const variant of ["diary", "municipalities", "spots", "lines"] as const) {
+    const { layout, paint } = variantPaintOps(variant);
+    expect(layout.filter(op => op.layer === "unvisited-areas-outline" && op.name === "visibility"))
+      .toEqual([{ layer: "unvisited-areas-outline", name: "visibility", value: "visible" }]);
+    expect(paint.filter(op => op.layer === "unvisited-areas-outline")).toEqual([]);
+  }
   const outlineOpacity = (variant: "diary" | "municipalities") =>
     variantPaintOps(variant).paint.find(op => op.layer === "visited-areas-outline" && op.name === "line-opacity")?.value;
   expect(outlineOpacity("diary")).toEqual(outlineOpacity("municipalities"));

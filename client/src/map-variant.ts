@@ -183,6 +183,7 @@ export function variantPaintOps(variant: RecordMapVariant): {
       // Unvisited outlines omit every ledger municipality. Keep its
       // companion outline visible in diary mode to avoid holes in coverage.
       { layer: "visited-areas-outline", name: "visibility", value: "visible" },
+      { layer: "unvisited-areas-outline", name: "visibility", value: "visible" },
       ...[
         "visited-areas-fill", "visited-fill-circle",
         "visited-lines-casing", "visited-lines-color", "visited-lines-unknown",
