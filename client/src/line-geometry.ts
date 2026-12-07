@@ -506,6 +506,8 @@ export type PathLeg = {
      the station while the ride only reaches it at the leg's end,
      so 大宮→柏 came out 67 m short. */
   reversed?: boolean;
+  /* Quality of the service segment that supplied this leg. */
+  approximate?: boolean;
 };
 
 /* The shortest path between two station points on one formal
@@ -693,6 +695,10 @@ export function slicePolyline(
    point in the master (worst is 新宿's 300 m spread); 東京 on
    中央線 projects 1.1 km because the shape starts at 神田. */
 export const APPROXIMATE_PROJECTION_M = 300;
+
+/* Allow the 0.85 km Yamanote seam while rejecting kilometre-scale
+   gaps in the clipped shape. */
+const MAX_CLIP_GAP_KM = 1;
 
 export type ServicePath = {
   serviceId: string;
@@ -901,7 +907,10 @@ export function buildServicePath(
       approximate = true;
       continue;
     }
-    if (sectionMaxProjM > APPROXIMATE_PROJECTION_M) approximate = true;
+    if (segment.approximate || sectionMaxProjM > APPROXIMATE_PROJECTION_M) {
+      approximate = true;
+      for (const leg of sectionLegs) leg.approximate = true;
+    }
     maxProjM = Math.max(maxProjM, sectionMaxProjM);
     legs.push(...sectionLegs);
   }
@@ -1040,13 +1049,30 @@ export function clipServicePath(
       leg.toT = toT;
     }
   }
+  let previousEnd: LngLat | undefined;
+  const approximateShape = legs.some((leg) => {
+    if (leg.approximate) return true;
+    // The bundled rail asset uses latitude 0 for missing coordinates.
+    let first: LngLat | undefined;
+    let last: LngLat | undefined;
+    for (const point of leg.coords) {
+      if (point[1] === 0) continue;
+      first ??= point;
+      last = point;
+    }
+    if (!first || !last) return false;
+    const start = leg.reversed ? last : first;
+    const gap = previousEnd !== undefined && haversineKm(previousEnd, start) > MAX_CLIP_GAP_KM;
+    previousEnd = leg.reversed ? first : last;
+    return gap;
+  });
   return {
     legs,
     lengthKm: legs.reduce((sum, leg) => sum + leg.lengthKm, 0),
     approximate:
-      path.approximate ||
       fromArc.distanceM > APPROXIMATE_PROJECTION_M ||
-      toArc.distanceM > APPROXIMATE_PROJECTION_M,
+      toArc.distanceM > APPROXIMATE_PROJECTION_M ||
+      approximateShape,
   };
 }
 
