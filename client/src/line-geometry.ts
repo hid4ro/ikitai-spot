@@ -696,8 +696,8 @@ export function slicePolyline(
    中央線 projects 1.1 km because the shape starts at 神田. */
 export const APPROXIMATE_PROJECTION_M = 300;
 
-/* Allow the 0.85 km Yamanote seam while rejecting kilometre-scale
-   gaps in the clipped shape. */
+/* The measured Yamanote seam is 0.856 km, leaving about 144 m
+   below this cutoff. Known skipped segments are checked separately. */
 const MAX_CLIP_GAP_KM = 1;
 
 export type ServicePath = {
@@ -720,6 +720,8 @@ export type ServicePath = {
   /* Segments whose shape is missing or unjoinable (formal-line
      key + why), so the total is a lower bound. */
   missing: string[];
+  /* Arc positions where a missing segment was skipped. */
+  missingAtKm?: number[];
   maxProjM: number;
 };
 
@@ -788,6 +790,8 @@ export function buildServicePath(
 ): ServicePath {
   const legs: PathLeg[] = [];
   const missing: string[] = [];
+  const missingAtKm: number[] = [];
+  let arcKm = 0;
   let approximate = false;
   let maxProjM = 0;
   /* A snapshot's segments are replayed as recorded — except for
@@ -877,6 +881,7 @@ export function buildServicePath(
         `${segment.formalLineKey}: no geometry in the asset`,
       );
       approximate = true;
+      missingAtKm.push(arcKm);
       continue;
     }
     /* A segment with via runs leg by leg through the named
@@ -905,6 +910,7 @@ export function buildServicePath(
         `${segment.formalLineKey}: ${segment.from.name}〜${segment.to.name} does not join`,
       );
       approximate = true;
+      missingAtKm.push(arcKm);
       continue;
     }
     if (segment.approximate || sectionMaxProjM > APPROXIMATE_PROJECTION_M) {
@@ -912,9 +918,11 @@ export function buildServicePath(
       for (const leg of sectionLegs) leg.approximate = true;
     }
     maxProjM = Math.max(maxProjM, sectionMaxProjM);
-    legs.push(...sectionLegs);
+    for (const leg of sectionLegs) {
+      legs.push(leg);
+      arcKm += leg.lengthKm;
+    }
   }
-  const arcKm = legs.reduce((sum, leg) => sum + leg.lengthKm, 0);
   /* Distinct length: the union of the legs' edge spans, so a
      re-traversed edge counts once (EdgeCoverage is defined
      below; it is only used here at call time). */
@@ -927,6 +935,7 @@ export function buildServicePath(
     arcKm,
     approximate,
     missing,
+    ...(missingAtKm.length ? { missingAtKm } : {}),
     maxProjM,
   };
 }
@@ -1049,14 +1058,25 @@ export function clipServicePath(
       leg.toT = toT;
     }
   }
+  // A clip terminating at the join has not crossed the skipped segment.
+  const crosses = (km: number) => km > startKm + 1e-9 && km < endKm - 1e-9;
+  const crossesMissing = oriented.missingAtKm?.some(km =>
+    crosses(km) || (isLoop && crosses(km + oriented.arcKm)),
+  ) ?? false;
   let previousEnd: LngLat | undefined;
   const approximateShape = legs.some((leg) => {
     if (leg.approximate) return true;
     // The bundled rail asset uses latitude 0 for missing coordinates.
     let first: LngLat | undefined;
     let last: LngLat | undefined;
+    let skippedPoint = false;
     for (const point of leg.coords) {
-      if (point[1] === 0) continue;
+      if (point[1] === 0) {
+        skippedPoint = true;
+        continue;
+      }
+      if (skippedPoint && last && haversineKm(last, point) > MAX_CLIP_GAP_KM) return true;
+      skippedPoint = false;
       first ??= point;
       last = point;
     }
@@ -1072,6 +1092,7 @@ export function clipServicePath(
     approximate:
       fromArc.distanceM > APPROXIMATE_PROJECTION_M ||
       toArc.distanceM > APPROXIMATE_PROJECTION_M ||
+      crossesMissing ||
       approximateShape,
   };
 }
@@ -1083,7 +1104,11 @@ function reverseServicePath(path: ServicePath): ServicePath {
     fromT: 1 - leg.toT,
     toT: 1 - leg.fromT,
   }));
-  return { ...path, legs };
+  return {
+    ...path,
+    legs,
+    ...(path.missingAtKm && { missingAtKm: path.missingAtKm.map(km => path.arcKm - km) }),
+  };
 }
 
 function projectOnServicePath(

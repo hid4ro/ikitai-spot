@@ -1,6 +1,7 @@
 import { diaryModes, diaryTransitService, type DiaryItem } from "../../shared/diary";
 import { diaryNamedStationPoint, diaryRailStations } from "../../shared/diary-rail-master";
 import { diaryTransitGeometry } from "./diary-transit";
+import { haversineKm } from "./line-geometry";
 import type { MapLibreLike } from "./map-helpers.mjs";
 
 export type DiaryFocus = "bike" | number | null;
@@ -8,6 +9,7 @@ type Position = [number, number];
 type ConnectorConfidence = "unknown" | "routed";
 
 const PATH_SOURCE = "diary-path";
+const MAX_WALKABLE_TRANSFER_KM = 0.5;
 
 
 function unknownConnector(first: Position, last: Position): Position[] {
@@ -97,9 +99,14 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
       let drewRoute = false;
       let previousLegEnd: string | undefined;
       for (const [legIndex, leg] of item.transit.legs.entries()) {
-        const transferConfidence = previousLegEnd !== undefined && previousLegEnd !== leg.from
-          ? "routed" : "unknown";
+        const transferFrom = previousLegEnd;
         previousLegEnd = undefined;
+        const reachLegStart = (point: Position) => {
+          const walkable = last && haversineKm(last, point) <= MAX_WALKABLE_TRANSFER_KM;
+          const confidence = transferFrom !== undefined && (transferFrom === leg.from || walkable)
+            ? "routed" : "unknown";
+          reach(index, "train", point, confidence);
+        };
         const geometry = diaryTransitGeometry(leg);
         if (!geometry) {
           const service = diaryTransitService(leg);
@@ -109,7 +116,8 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
           for (const [i, station] of points.entries()) {
             if (!station) continue;
             const coordinates: Position = [station.lng, station.lat];
-            reach(index, "train", coordinates, i === 0 ? transferConfidence : "unknown");
+            if (i === 0) reachLegStart(coordinates);
+            else reach(index, "train", coordinates);
             if (i === points.length - 1) previousLegEnd = leg.to;
             features.push({
               type: "Feature", geometry: { type: "Point", coordinates },
@@ -121,7 +129,7 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
           continue;
         }
         drewRoute = true;
-        reach(index, "train", geometry.points[0], transferConfidence);
+        reachLegStart(geometry.points[0]!);
         for (const line of geometry.lines) {
           reach(index, "train", line[0], "routed");
           if (line.length >= 2) {

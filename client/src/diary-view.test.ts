@@ -205,7 +205,7 @@ test.each([["新宿", "立川"], ["立川", "国分寺"]])("diary draws the Chuo
   expect(geometry?.lines.flat().length ?? 0).toBeGreaterThan(2);
 });
 
-test("Nov 27 rail corridor fixture draws solid shapes, Yamanote seams and the Kokubunji transfer", () => {
+test("Nov 27 rail corridors stay solid and the long Kokubunji transfer stays dotted", () => {
   const move = (legs: TransitLeg[]): DiaryMove => ({
     kind: "move", start: "2026-11-27T08:00:00+09:00", end: "2026-11-27T09:00:00+09:00",
     mode: "train", modeSource: "rail", distanceKm: 0, path: [],
@@ -221,7 +221,7 @@ test("Nov 27 rail corridor fixture draws solid shapes, Yamanote seams and the Ko
     move([yamanote, chuoLeg("新宿", "立川")]),
     move([chuoLeg("立川", "国分寺"), musashino]),
   ]).features.filter(feature => feature.geometry.type === "LineString");
-  expect(lines.filter(line => line.properties.confidence === "unknown")).toEqual([]);
+  const dotted = lines.filter(line => line.properties.confidence === "unknown");
 
   const parts = diaryTransitGeometry(yamanote)!.lines;
   const seams = parts.slice(1).map((part, i) => [parts[i]!.at(-1)!, part[0]!] as const);
@@ -237,8 +237,8 @@ test("Nov 27 rail corridor fixture draws solid shapes, Yamanote seams and the Ko
     return [station.lng, station.lat];
   };
   const transfer = [stationPoint("jr-chuo-rapid", "国分寺"), stationPoint("jr-musashino", "北府中")];
-  expect(lines).toContainEqual({
-    type: "Feature", geometry: { type: "LineString", coordinates: transfer },
-    properties: { index: 1, mode: "train", confidence: "routed" },
-  });
+  expect(dotted).toHaveLength(1);
+  expect(dotted[0]!.properties).toMatchObject({ index: 1, mode: "train" });
+  expect(dotted[0]!.geometry.coordinates[0]).toEqual(transfer[0]);
+  expect(dotted[0]!.geometry.coordinates.at(-1)).toEqual(transfer[1]);
 });
