@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
-import { diaryEntrySchema, saveDiarySchema, type DiaryItem, type DiaryMove } from "../../shared/diary";
+import { diaryEntrySchema, saveDiarySchema, type DiaryItem, type DiaryMove, type TransitLeg } from "../../shared/diary";
 import { diaryFeatures } from "./diary-map";
+import { diaryTransitGeometry } from "./diary-transit";
+import { haversineKm, type LngLat } from "./line-geometry";
+import { diaryRailStations } from "../../shared/diary-rail-master";
 import { diaryItems, diaryTime, touringSummary } from "./diary-view";
 import { variantPaintOps } from "./map-variant";
 
@@ -158,9 +161,7 @@ test("road observations retain closed loops and connector directions", () => {
   expect(connectors.map(feature => feature.properties.index)).toEqual([0, 1]);
 });
 
-test("Hokuso station order and shape work in both directions", async () => {
-  const { diaryRailStations } = await import("../../shared/diary-rail-master");
-  const { diaryTransitGeometry } = await import("./diary-transit");
+test("Hokuso station order and shape work in both directions", () => {
   const names = diaryRailStations("hokuso").map(station => station.name);
   expect(names.slice(names.indexOf("東松戸"), names.indexOf("印西牧の原") + 1)).toEqual([
     "東松戸", "松飛台", "大町", "新鎌ヶ谷", "西白井", "白井", "小室", "千葉ニュータウン中央", "印西牧の原",
@@ -173,8 +174,7 @@ test("Hokuso station order and shape work in both directions", async () => {
   expect(reverse.lines.flat()).toEqual([...forward.lines.flat()].reverse());
 });
 
-test("an unspecified Yamanote leg takes the shorter drawable arc", async () => {
-  const { diaryTransitGeometry } = await import("./diary-transit");
+test("an unspecified Yamanote leg takes the shorter drawable arc", () => {
   const leg = { line: "山手線", lineId: "yamanote", from: "大崎", to: "新宿", confidence: "inferred" } as const;
   const automatic = diaryTransitGeometry({ ...leg, via: [] })!;
   const west = diaryTransitGeometry({ ...leg, via: ["渋谷"] })!;
@@ -191,5 +191,54 @@ test("unavailable rail geometry marks via stations and joins a mixed move to its
   const lines = features.filter(feature => feature.geometry.type === "LineString");
   expect(lines).toHaveLength(5);
   expect(lines.map(line => line.properties.mode)).toEqual(["train", "train", "train", "train", "road"]);
+  expect(lines.map(line => line.properties.confidence)).toEqual(Array(5).fill("unknown"));
   expect(lines.at(-1)?.geometry.coordinates.at(-1)).toEqual(move.path.at(-1));
+});
+
+
+const chuoLeg = (from: string, to: string): TransitLeg => ({
+  line: "JR中央線（快速）", lineId: "jr-chuo-rapid", from, to, via: [], confidence: "inferred",
+});
+
+test.each([["新宿", "立川"], ["立川", "国分寺"]])("diary draws the Chuo rapid shape from %s to %s", (from, to) => {
+  const geometry = diaryTransitGeometry(chuoLeg(from, to));
+  expect(geometry?.lines.flat().length ?? 0).toBeGreaterThan(2);
+});
+
+test("Nov 27 rail corridors stay solid and the long Kokubunji transfer stays dotted", () => {
+  const move = (legs: TransitLeg[]): DiaryMove => ({
+    kind: "move", start: "2026-11-27T08:00:00+09:00", end: "2026-11-27T09:00:00+09:00",
+    mode: "train", modeSource: "rail", distanceKm: 0, path: [],
+    transit: { version: 1, confidence: "inferred", basis: "geo-time", sources: [], legs },
+  });
+  const yamanote: TransitLeg = {
+    line: "山手線", lineId: "yamanote", from: "渋谷", to: "新宿", via: ["原宿"], confidence: "inferred",
+  };
+  const musashino: TransitLeg = {
+    line: "JR武蔵野線", lineId: "jr-musashino", from: "北府中", to: "東松戸", via: [], confidence: "inferred",
+  };
+  const lines = diaryFeatures([
+    move([yamanote, chuoLeg("新宿", "立川")]),
+    move([chuoLeg("立川", "国分寺"), musashino]),
+  ]).features.filter(feature => feature.geometry.type === "LineString");
+  const dotted = lines.filter(line => line.properties.confidence === "unknown");
+
+  const parts = diaryTransitGeometry(yamanote)!.lines;
+  const seams = parts.slice(1).map((part, i) => [parts[i]!.at(-1)!, part[0]!] as const);
+  const seam = seams.find(([from, to]) => Math.abs(haversineKm(from, to) - 0.856) < 0.01);
+  expect(seam).toBeDefined();
+  expect(lines).toContainEqual({
+    type: "Feature", geometry: { type: "LineString", coordinates: seam },
+    properties: { index: 0, mode: "train", confidence: "routed" },
+  });
+
+  const stationPoint = (id: string, name: string): LngLat => {
+    const station = diaryRailStations(id).find(station => station.name === name)!;
+    return [station.lng, station.lat];
+  };
+  const transfer = [stationPoint("jr-chuo-rapid", "国分寺"), stationPoint("jr-musashino", "北府中")];
+  expect(dotted).toHaveLength(1);
+  expect(dotted[0]!.properties).toMatchObject({ index: 1, mode: "train" });
+  expect(dotted[0]!.geometry.coordinates[0]).toEqual(transfer[0]);
+  expect(dotted[0]!.geometry.coordinates.at(-1)).toEqual(transfer[1]);
 });

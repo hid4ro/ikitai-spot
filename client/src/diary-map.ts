@@ -1,12 +1,15 @@
 import { diaryModes, diaryTransitService, type DiaryItem } from "../../shared/diary";
 import { diaryNamedStationPoint, diaryRailStations } from "../../shared/diary-rail-master";
 import { diaryTransitGeometry } from "./diary-transit";
+import { haversineKm } from "./line-geometry";
 import type { MapLibreLike } from "./map-helpers.mjs";
 
 export type DiaryFocus = "bike" | number | null;
 type Position = [number, number];
+type ConnectorConfidence = "unknown" | "routed";
 
 const PATH_SOURCE = "diary-path";
+const MAX_WALKABLE_TRANSFER_KM = 0.5;
 
 
 function unknownConnector(first: Position, last: Position): Position[] {
@@ -30,24 +33,29 @@ function unknownConnector(first: Position, last: Position): Position[] {
 export function diaryFeatures(items: readonly DiaryItem[]) {
   const features = [];
   const connectors = new Set<string>();
-  const connect = (index: number, mode: string, first?: Position, last?: Position) => {
+  const connect = (index: number, mode: string, first?: Position, last?: Position,
+    confidence: ConnectorConfidence = "unknown") => {
     if (!first || !last) return;
     const [a, b] = [first, last].map(p => p.join(","));
     if (a === b) return;
-    const key = JSON.stringify([index, mode, a, b]);
+    const key = JSON.stringify([index, mode, a, b, confidence]);
     if (connectors.has(key)) return;
     connectors.add(key);
     features.push({
-      type: "Feature", geometry: { type: "LineString", coordinates: unknownConnector(first, last) },
-      properties: { index, mode, confidence: "unknown" },
+      type: "Feature", geometry: {
+        type: "LineString",
+        coordinates: confidence === "routed" ? [first, last] : unknownConnector(first, last),
+      },
+      properties: { index, mode, confidence },
     });
   };
   let last: Position | undefined;
   let pending: { index: number; mode: string } | undefined;
   let afterMove = false;
-  const reach = (index: number, mode: string, point?: Position) => {
+  const reach = (index: number, mode: string, point?: Position,
+    confidence: ConnectorConfidence = "unknown") => {
     if (!point) return;
-    connect(pending?.index ?? index, pending?.mode ?? mode, last, point);
+    connect(pending?.index ?? index, pending?.mode ?? mode, last, point, pending ? "unknown" : confidence);
     last = point;
     pending = undefined;
   };
@@ -89,7 +97,16 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
     if (item.transit?.legs.length) {
       if (item.mode === "road") reach(index, item.mode, item.path[0]);
       let drewRoute = false;
-      for (const [legIndex, leg] of (item.transit?.legs ?? []).entries()) {
+      let previousLegEnd: string | undefined;
+      for (const [legIndex, leg] of item.transit.legs.entries()) {
+        const transferFrom = previousLegEnd;
+        previousLegEnd = undefined;
+        const reachLegStart = (point: Position) => {
+          const walkable = last && haversineKm(last, point) <= MAX_WALKABLE_TRANSFER_KM;
+          const confidence = transferFrom !== undefined && (transferFrom === leg.from || walkable)
+            ? "routed" : "unknown";
+          reach(index, "train", point, confidence);
+        };
         const geometry = diaryTransitGeometry(leg);
         if (!geometry) {
           const service = diaryTransitService(leg);
@@ -99,7 +116,9 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
           for (const [i, station] of points.entries()) {
             if (!station) continue;
             const coordinates: Position = [station.lng, station.lat];
-            reach(index, "train", coordinates);
+            if (i === 0) reachLegStart(coordinates);
+            else reach(index, "train", coordinates);
+            if (i === points.length - 1) previousLegEnd = leg.to;
             features.push({
               type: "Feature", geometry: { type: "Point", coordinates },
               properties: { index, mode: "train", station: true, confidence: "unknown",
@@ -110,9 +129,9 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
           continue;
         }
         drewRoute = true;
-        reach(index, "train", geometry.points[0]);
+        reachLegStart(geometry.points[0]!);
         for (const line of geometry.lines) {
-          reach(index, "train", line[0]);
+          reach(index, "train", line[0], "routed");
           if (line.length >= 2) {
             features.push({
               type: "Feature", geometry: { type: "LineString", coordinates: line },
@@ -121,7 +140,8 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
             last = line.at(-1);
           }
         }
-        reach(index, "train", geometry.points.at(-1));
+        reach(index, "train", geometry.points.at(-1), "routed");
+        previousLegEnd = leg.to;
         geometry.points.forEach((coordinates, i, points) => {
           const endpoint = i === 0 || i === points.length - 1;
           const transfer = (i === 0 && legIndex > 0) ||

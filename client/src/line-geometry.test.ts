@@ -112,6 +112,49 @@ function servicePath(serviceId: string): ServicePath {
 }
 
 describe("synthetic graph", () => {
+  test.each(["missing", "unjoined"] as const)("only clips crossing a short %s segment are approximate", (kind) => {
+    const a = station("a", "A", 139, 35);
+    const b = station("b", "B", 139, 35.01);
+    const c = station("c", "C", 139, 35.0145);
+    const d = station("d", "D", 139, 35.025);
+    const segment = (from: StationRef, to: StationRef, formalLineKey: string) =>
+      ({ formalLineName: formalLineKey, formalLineKey, from, to });
+    const service: ServiceMasterEntry = {
+      ...serviceById("yamanote")!,
+      segments: [segment(a, b, "before"), segment(b, c, "omitted"), segment(c, d, "after")],
+    };
+    const entry = (coordinates: PathLeg["coords"][]): LineGeometryMap[string] => ({
+      name: "Test line", operator: "Test operator", color: "#000",
+      geometry: { type: "MultiLineString", coordinates },
+    });
+    const geometries: LineGeometryMap = {
+      before: entry([[[a.lng, a.lat], [b.lng, b.lat]]]),
+      after: entry([[[c.lng, c.lat], [d.lng, d.lat]]]),
+      ...(kind === "unjoined" ? { omitted: entry([]) } : {}),
+    };
+    const path = buildServicePath(service, geometries);
+    expect(path.missing).toHaveLength(1);
+    expect(clipServicePath(path, a, d, "outer")?.approximate).toBe(true);
+    expect(clipServicePath(path, d, a, "inner")?.approximate).toBe(true);
+    expect(clipServicePath(path, a, b, "outer")?.approximate).toBe(false);
+    expect(clipServicePath(path, c, d, "outer")?.approximate).toBe(false);
+  });
+
+  test.each([[35.0077, false], [35.0099, true]] as const)(
+    "checks the gap left by latitude zero within a leg at %s",
+    (nextLat, approximate) => {
+      const start = station("start", "Start", 139, 34.99);
+      const end = station("end", "End", 139, 35.02);
+      const coords: PathLeg["coords"] = [[139, start.lat], [139, 35], [139, 0], [139, nextLat], [139, end.lat]];
+      const arcKm = coords.slice(1).reduce((sum, pt, i) => sum + haversineKm(coords[i]!, pt), 0);
+      const path: ServicePath = {
+        serviceId: "test", arcKm, totalKm: arcKm, approximate: false, missing: [], maxProjM: 0,
+        legs: [{ key: "test", edge: "test", fromT: 0, toT: 1, coords, lengthKm: arcKm }],
+      };
+      expect(clipServicePath(path, start, end)?.approximate).toBe(approximate);
+    },
+  );
+
   test("a section follows the spine, not a spur", () => {
     /* A straight main line A—B—C with a dead-end spur off B. */
     const geometry = {
@@ -641,6 +684,37 @@ describe("real asset: service totals against railway kilometres", () => {
     expect(
       coords.some((p) => haversineKm(p, [139.64441, 35.86957]) < 0.5),
     ).toBe(true);
+  });
+
+  test("clip quality is local to the Chuo rapid and Saikyo segments it crosses", () => {
+    const chuo = servicePath("jr-chuo-rapid");
+    expect(chuo.approximate).toBe(true);
+    expect(clipServicePath(chuo, S.東京, S.新宿)?.approximate).toBe(true);
+    expect(clipServicePath(chuo, S.新宿, S.立川)?.approximate).toBe(false);
+    const saikyo = servicePath("jr-saikyo");
+    expect(saikyo.approximate).toBe(true);
+    expect(clipServicePath(saikyo, S.大崎, S.池袋)?.approximate).toBe(true);
+  });
+
+  test("clip continuity follows traversal order and rejects a gap over one kilometre", () => {
+    const start = station("start", "Start", 139, 35);
+    const end = station("end", "End", 139, 35.03);
+    const first: PathLeg = {
+      key: "test", edge: "first", fromT: 0, toT: 1, reversed: true,
+      coords: [[139, 35.01], [139, 35]], lengthKm: haversineKm([139, 35], [139, 35.01]),
+    };
+    for (const [nextLat, approximate] of [[35.0177, false], [35.0199, true]] as const) {
+      const second: PathLeg = {
+        key: "test", edge: "second", fromT: 0, toT: 1,
+        coords: [[139, nextLat], [139, end.lat]], lengthKm: haversineKm([139, nextLat], [139, end.lat]),
+      };
+      const arcKm = first.lengthKm + second.lengthKm;
+      const path: ServicePath = {
+        serviceId: "test", legs: [first, second], arcKm, totalKm: arcKm,
+        approximate: false, missing: [], maxProjM: 0,
+      };
+      expect(clipServicePath(path, start, end)?.approximate).toBe(approximate);
+    }
   });
 
   test("the Chuo rapid total is short only by the missing Tokyo–Kanda shape", () => {
