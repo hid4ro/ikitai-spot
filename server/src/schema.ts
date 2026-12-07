@@ -182,7 +182,7 @@ export const settings = sqliteTable("settings", {
   memoTeaseEnabled: integer("memo_tease_enabled").notNull().default(1),
   memoTeaseTemplate: text("memo_tease_template")
     .notNull()
-    .default("「{メモ}」って書いてあったけど、こんなの気になっちゃってるの〜？ざぁこ♡"),
+    .default("「{メモ}」ってメモしてあったよ。寄っていく？"),
   // The Pixel's latest known position, written by the external
   // location-check job (updateDeviceLocation) roughly once a minute.
   // The in-app browser cannot geolocate, so the spot list's distance

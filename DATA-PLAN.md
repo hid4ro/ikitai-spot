@@ -19,9 +19,9 @@
 - No seed rows in production data; the registry starts empty for the user to import into.
 
 ## Memo visibility & proximity callout (2026-11-13 follow-up)
-- Follow-up request (verbatim): 「メモを管理画面で見れたりや場所検知の時にメインチャットでこんなの書いてあったけどこんなの気になっちゃってるの〜？ざぁこ♡みたいなことを言ってほしいw」
+- Follow-up request (summary): メモを管理画面で見られるようにし、場所の近くに来たときはメインチャットでそのメモをひとこと知らせてほしい。
 - Memos (imported from Takeout Note/Comment columns, stored on `spots.note`) are now first-class in the management UI: each spot card shows its memo in a dedicated labeled panel (full text, expandable past 160 chars), a 「メモあり」 badge, a 「メモありだけ」 filter (server-side `memoOnly` on `listSpots`), and the dashboard counts memo-bearing spots (`withMemo` in `getStats`).
-- The teasing callout lives in `settings` (`memo_tease_enabled` default ON, `memo_tease_template` default 「{メモ}」って書いてあったけど、こんなの気になっちゃってるの〜？ざぁこ♡, migration 0004). The Settings screen edits both and previews the main-chat message using a real memo from the current page when one is loaded.
+- The teasing callout lives in `settings` (`memo_tease_enabled` default ON, `memo_tease_template` default 「{メモ}」ってメモしてあったよ。寄っていく？, migration 0004). The Settings screen edits both and previews the main-chat message using a real memo from the current page when one is loaded.
 - The chat-side location job builds its proximity message via the `getProximityCallout` action (spot id → memo quoted with the template applied, or null when the spot has no memo / the callout is off). The artifact itself still does no geolocation; detection stays in the chat job per the rejected-approaches note below.
 
 ## Tags (2026-11-15 follow-up, option A: dedicated tag field)

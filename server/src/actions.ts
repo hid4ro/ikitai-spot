@@ -1232,7 +1232,7 @@ export const Actions = {
         memoTeaseEnabled: (rows[0]?.memoTeaseEnabled ?? 1) === 1,
         memoTeaseTemplate:
           rows[0]?.memoTeaseTemplate ??
-          "「{メモ}」って書いてあったけど、こんなの気になっちゃってるの〜？ざぁこ♡",
+          "「{メモ}」ってメモしてあったよ。寄っていく？",
       };
     },
   }),
@@ -1358,7 +1358,7 @@ export const Actions = {
       if (!enabled) return { spotName: spot.name, memo, callout: null };
       const template =
         settingRows[0]?.memoTeaseTemplate ??
-        "「{メモ}」って書いてあったけど、こんなの気になっちゃってるの〜？ざぁこ♡";
+        "「{メモ}」ってメモしてあったよ。寄っていく？";
       const callout = template
         .replaceAll("{メモ}", memo)
         .replaceAll("{スポット名}", spot.name);

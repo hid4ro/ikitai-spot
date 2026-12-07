@@ -9911,7 +9911,7 @@ export function App() {
   const memoTeaseTemplate =
     templateDraft ??
     settings.data?.memoTeaseTemplate ??
-    "「{メモ}」って書いてあったけど、こんなの気になっちゃってるの〜？ざぁこ♡";
+    "「{メモ}」ってメモしてあったよ。寄っていく？";
 
   const pageSpots = spotsQuery.data?.spots ?? [];
   const previewSpot = pageSpots.find((s) => s.note?.trim());

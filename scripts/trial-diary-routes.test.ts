@@ -73,7 +73,7 @@ test("written endpoints and adjacent station stays take precedence over coarse c
 
 test("a named station district remains distinct from a prior station stay", () => {
   const sample = markdown.replace("- 07:00","- 06:45〜06:56 新宿駅に滞在\n- 07:00")
-    .replace("府中駅 → 新宿駅","東京都渋谷区笹塚１丁目５０−１６ → 到着地");
+    .replace("府中駅 → 新宿駅","東京都渋谷区笹塚１丁目１−１ → 到着地");
   const result=runTrial(sample,{anchors:{}});
   expect(result.results[0]?.starts).toEqual(["新宿"]);
   expect(result.results[0]?.endpointObservations.from?.station).toBe("新宿");
@@ -81,7 +81,7 @@ test("a named station district remains distinct from a prior station stay", () =
 
 test("a distant previous station and a partial district name do not stand in for an endpoint", () => {
   const sample = markdown.replace("- 07:00","- 06:45〜06:56 新宿駅に滞在\n- 07:00")
-    .replace("府中駅 → 新宿駅","東京都品川区北品川５丁目６−１６ → 新宿駅");
+    .replace("府中駅 → 新宿駅","東京都品川区北品川１丁目１−１ → 新宿駅");
   const result=runTrial(sample,{anchors:{"07:00.from":{point:[139.736,35.617],source:"coarse"}}});
   expect(result.results[0]?.endpointSources?.from).toBe("missing");
   expect(result.results[0]?.endpointObservations.from?.station).toBe("新宿");
