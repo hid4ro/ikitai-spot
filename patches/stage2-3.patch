@@ -1,0 +1,491 @@
+diff --git a/scripts/check-generated-services.test.ts b/scripts/check-generated-services.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b2b16dac472fe4dbc5878a49e8eff17d5db3380a
+--- /dev/null
++++ b/scripts/check-generated-services.test.ts
+@@ -0,0 +1,111 @@
++import { createHash } from "node:crypto";
++import { expect, test } from "bun:test";
++import {
++  canonicalLedgerName, SERVICE_MASTER, serviceBoardingStationIds,
++  serviceFullPathSnapshot, serviceOrderedStations, stationRefById,
++  validateRideEndpoints, validateSectionEndpoints, type ServiceMasterEntry,
++} from "../shared/service-master";
++import { GENERATED_SERVICES } from "../shared/service-master.generated";
++import { connectLine, distance, generateService, pathForLine, project } from "./generate-service";
++import index from "./data/n02-2025-stations.json";
++
++const [draft] = GENERATED_SERVICES;
++const [segment] = draft.segments;
++const [block] = draft.blocks;
++const stations = [block.from, ...(block.stations ?? []), block.to];
++const existing = SERVICE_MASTER.map(({ id }) => id);
++const stationNames = (items: typeof stations) => items.map(({ name }) => name.replaceAll("ケ", "ヶ"));
++
++// 京成電鉄「停車駅ご案内」2025年4月1日現在、KS88〜KS66・KS26。
++// https://www.keisei.co.jp/keisei/tetudou/railmap/railmap.php
++const operatorOrder = "松戸 上本郷 松戸新田 みのり台 八柱 常盤平 五香 元山 くぬぎ山 北初富 新鎌ヶ谷 初富 鎌ヶ谷大仏 二和向台 三咲 滝不動 高根公団 高根木戸 北習志野 習志野 薬園台 前原 新津田沼 京成津田沼".split(" ");
++
++test("the draft reproduces from N02 and matches the operator's 24 stations in order", () => {
++  expect(GENERATED_SERVICES).toHaveLength(1);
++  expect(draft.segments).toHaveLength(1);
++  expect(draft.blocks).toHaveLength(1);
++  expect([draft.verificationStatus, draft.verifiedAt]).toEqual(["draft", null]);
++  expect(generateService({
++    formalLineKey: segment.formalLineKey,
++    id: draft.id,
++    displayName: "京成松戸線",
++    ledgerNames: ["京成松戸線", "新京成線"],
++    fromId: "003136",
++    toId: "003747",
++    note: "京成津田沼から先の千葉線への直通は対象外。",
++  })).toEqual(draft);
++  expect(stationNames(stations)).toEqual(operatorOrder);
++});
++
++test("the draft has unique identifiers and all coordinates come from N02 or the current dictionary", () => {
++  expect(existing).not.toContain(draft.id);
++  expect(SERVICE_MASTER.map(({ pathId }) => pathId)).not.toContain(draft.pathId);
++  const names = new Set(SERVICE_MASTER.flatMap(({ ledgerNames }) => ledgerNames));
++  const canonical = new Set([...names].map(canonicalLedgerName));
++  expect(new Set(draft.ledgerNames.map(canonicalLedgerName)).size).toBe(draft.ledgerNames.length);
++  for (const name of draft.ledgerNames) {
++    expect(names.has(name)).toBe(false);
++    expect(canonical.has(canonicalLedgerName(name))).toBe(false);
++  }
++  for (const station of stations) {
++    const row = index.find(({ id, formalLineKey }) => id === station.id && formalLineKey === segment.formalLineKey);
++    expect(row).toBeDefined();
++    const source = stationRefById(station.id) ?? row!;
++    expect([station.lng, station.lat]).toEqual([source.lng, source.lat]);
++  }
++  const transferKeys = index.filter(({ id }) => id === "003146").map(({ formalLineKey }) => formalLineKey);
++  expect(transferKeys).toContain("北総線|北総鉄道");
++  expect(transferKeys).toContain("野田線|東武鉄道");
++  expect(stations.map(({ id }) => id)).not.toContain("003106");
++});
++
++test("all stations project in order within 300 m and the pilot segment ratio is in range", () => {
++  const path = pathForLine(segment.formalLineKey);
++  const positions = stations.map((station) => project(station, path));
++  const sign = Math.sign(positions.at(-1)!.offset - positions[0].offset);
++  for (const [i, position] of positions.entries()) {
++    expect(position.distance).toBeLessThanOrEqual(300);
++    if (i === 0) continue;
++    const gap = sign * (position.offset - positions[i - 1].offset);
++    expect(gap).toBeGreaterThanOrEqual(300);
++    expect(gap).toBeLessThanOrEqual(10000);
++  }
++  const [from, to] = ["003146", "003105"].map((id) => stations.find((station) => station.id === id)!);
++  const straight = distance([from.lng, from.lat], [to.lng, to.lat]);
++  const route = Math.abs(project(from, path).offset - project(to, path).offset);
++  expect(route / straight).toBeGreaterThanOrEqual(1);
++  expect(route / straight).toBeLessThanOrEqual(1.6);
++});
++
++test("the pilot segment resolves in memory and existing candidates and snapshots stay byte-identical", () => {
++  const fingerprint = () => createHash("sha256").update(JSON.stringify(existing.map((id) => [
++    id, [...serviceBoardingStationIds(id)], serviceOrderedStations(id),
++    serviceFullPathSnapshot(id, "2026-11-27"),
++  ]))).digest("hex");
++  expect(fingerprint()).toBe("603c70430da3933e27f043b6c69a7b9fcef0b64a82f92d097ec9aa689f3114cd");
++  const master = SERVICE_MASTER as ServiceMasterEntry[];
++  master.push(draft);
++  try {
++    expect(validateSectionEndpoints(draft.id, "003146", "003105")).toBeNull();
++    expect(validateRideEndpoints(draft.id, "003146", "003105")).toBeNull();
++    expect(fingerprint()).toBe("603c70430da3933e27f043b6c69a7b9fcef0b64a82f92d097ec9aa689f3114cd");
++  } finally {
++    master.pop();
++  }
++});
++
++test("line gaps, branches and loops require review", () => {
++  expect(() => connectLine([[[0, 0], [1, 0]], [[2, 0], [3, 0]]])).toThrow("切れ目");
++  expect(() => connectLine([[[0, 0], [1, 0], [2, 0]], [[1, 0], [1, 1]]])).toThrow("枝分かれ");
++  expect(() => connectLine([[[0, 0], [1, 0], [1, 1], [0, 0]]])).toThrow("環状");
++});
++
++test("the reversed Echizen key reads canonical stations and unknown lines report missing data", () => {
++  const input = {
++    formalLineKey: "えちぜん鉄道|三国芦原線", id: "probe", displayName: "三国芦原線",
++    ledgerNames: ["三国芦原線"], fromId: "", toId: "",
++  };
++  // This geometry has a gap. The alias must get past the missing-station check.
++  expect(() => generateService(input)).toThrow("切れ目");
++  expect(() => generateService({ ...input, formalLineKey: "不明|不明" })).toThrow("駅データなし");
++});
+diff --git a/scripts/generate-service.ts b/scripts/generate-service.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0c2c8c2f44c96fa48b3657f1f1f57affd19c8ea
+--- /dev/null
++++ b/scripts/generate-service.ts
+@@ -0,0 +1,149 @@
++import { writeFile } from "node:fs/promises";
++import { RIDDEN_LINE_GEOMETRIES } from "../client/src/assets/visited-lines";
++import { stationRefById, type ServiceMasterEntry, type StationRef } from "../shared/service-master";
++import index from "./data/n02-2025-stations.json";
++
++const lineAliases = new Map([
++  ["えちぜん鉄道|三国芦原線", "三国芦原線|えちぜん鉄道"],
++]);
++const source = "国土数値情報「鉄道データ」N02（2025年度版）";
++const generatorVersion = "1";
++type Point = [number, number];
++
++export function distance(a: Point, b: Point): number {
++  const rad = Math.PI / 180;
++  const h = Math.sin((b[1] - a[1]) * rad / 2) ** 2 +
++    Math.cos(a[1] * rad) * Math.cos(b[1] * rad) *
++    Math.sin((b[0] - a[0]) * rad / 2) ** 2;
++  return 6371008.8 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
++}
++
++export function connectLine(parts: Point[][]): Point[] {
++  const points = new Map<string, Point>();
++  const neighbors = new Map<string, Set<string>>();
++  for (const part of parts) {
++    for (const point of part) {
++      const key = point.join(",");
++      points.set(key, point);
++      if (!neighbors.has(key)) neighbors.set(key, new Set());
++    }
++    for (let i = 1; i < part.length; i++) {
++      const a = part[i - 1].join(",");
++      const b = part[i].join(",");
++      if (a === b) continue;
++      neighbors.get(a)!.add(b);
++      neighbors.get(b)!.add(a);
++    }
++  }
++  if ([...neighbors.values()].some((edges) => edges.size > 2)) {
++    throw new Error("線形状に枝分かれがあります");
++  }
++  const ends = [...neighbors].filter(([, edges]) => edges.size === 1);
++  if (ends.length === 0 && neighbors.size > 0 &&
++      [...neighbors.values()].every((edges) => edges.size === 2)) {
++    throw new Error("線形状が環状です");
++  }
++  if (ends.length !== 2) throw new Error("線形状に切れ目があります");
++
++  const path: Point[] = [];
++  let previous: string | undefined;
++  let current: string | undefined = ends[0][0];
++  while (current !== undefined) {
++    path.push(points.get(current)!);
++    const next: string | undefined = [...neighbors.get(current)!].find((key) => key !== previous);
++    previous = current;
++    current = next;
++  }
++  if (path.length !== neighbors.size) throw new Error("線形状に切れ目があります");
++  return path;
++}
++
++export function project(station: StationRef, path: Point[]) {
++  const point: Point = [station.lng, station.lat];
++  const scale = Math.cos(station.lat * Math.PI / 180);
++  let nearest = { offset: 0, distance: Infinity };
++  let offset = 0;
++  for (let i = 1; i < path.length; i++) {
++    const [a, b] = [path[i - 1], path[i]];
++    const dx = (b[0] - a[0]) * scale;
++    const dy = b[1] - a[1];
++    const t = Math.max(0, Math.min(1,
++      ((point[0] - a[0]) * scale * dx + (point[1] - a[1]) * dy) / (dx * dx + dy * dy),
++    ));
++    const projection: Point = [a[0] + t * (b[0] - a[0]), a[1] + t * dy];
++    const error = distance(point, projection);
++    const length = distance(a, b);
++    if (error < nearest.distance) nearest = { offset: offset + t * length, distance: error };
++    offset += length;
++  }
++  return nearest;
++}
++
++export function pathForLine(key: string): Point[] {
++  const shape = RIDDEN_LINE_GEOMETRIES[key]?.geometry;
++  if (!shape) throw new Error(`${key} の線形状がありません`);
++  return connectLine(shape.type === "LineString" ? [shape.coordinates] : shape.coordinates);
++}
++
++type GenerationInput = {
++  formalLineKey: string;
++  id: string;
++  displayName: string;
++  ledgerNames: string[];
++  fromId: string;
++  toId: string;
++  note?: string;
++};
++
++export function generateService(input: GenerationInput): ServiceMasterEntry {
++  const formalLineKey = lineAliases.get(input.formalLineKey) ?? input.formalLineKey;
++  const rows = index.filter((station) => station.formalLineKey === formalLineKey);
++  if (rows.length === 0) throw new Error(`${formalLineKey}: 駅データなし`);
++  const path = pathForLine(formalLineKey);
++  const ordered = rows.map(({ id, name, lng, lat }) => {
++    const known = stationRefById(id);
++    const station = { id, name, lng: known?.lng ?? lng, lat: known?.lat ?? lat };
++    return { station, ...project(station, path) };
++  }).sort((a, b) => a.offset - b.offset);
++  const start = ordered.findIndex(({ station }) => station.id === input.fromId);
++  const end = ordered.findIndex(({ station }) => station.id === input.toId);
++  if (start < 0 || end < 0 || start === end) throw new Error("両端には路線上の異なる駅IDが必要です");
++  const section = ordered.slice(Math.min(start, end), Math.max(start, end) + 1);
++  if (start > end) section.reverse();
++  const [from, ...stations] = section.map(({ station }) => station);
++  const to = stations.pop()!;
++  const [formalLineName, operator] = formalLineKey.split("|");
++  return {
++    id: input.id,
++    pathId: input.id,
++    displayName: input.displayName,
++    ledgerNames: input.ledgerNames,
++    operator,
++    segments: [{ formalLineName, formalLineKey, from, to }],
++    blocks: [{ id: `${input.id}/b1`, from, to, stations }],
++    sources: [source],
++    verifiedAt: null,
++    verificationStatus: "draft",
++    note: [`generate-service.ts v${generatorVersion}、N02 2025年度版。`, input.note].filter(Boolean).join(" "),
++  };
++}
++
++async function main(args: string[]) {
++  const [formalLineKey, id, displayName, fromId, toId, ...ledgerNames] = args;
++  if (!toId || ledgerNames.length === 0 || args.some((arg) => !arg.trim())) {
++    throw new Error("Usage: bun scripts/generate-service.ts <line-key> <id> <display-name> <from-id> <to-id> <ledger-name> [alias ...]");
++  }
++  const note = formalLineKey === "松戸線|京成電鉄"
++    ? "京成津田沼から先の千葉線への直通は対象外。"
++    : undefined;
++  const entry = generateService({ formalLineKey, id, displayName, fromId, toId, ledgerNames, note });
++  const output = `// Generated by scripts/generate-service.ts.\nimport type { ServiceMasterEntry } from "./service-master";\n\nexport const GENERATED_SERVICES: readonly ServiceMasterEntry[] = ${JSON.stringify([entry], null, 2)};\n`;
++  await writeFile(new URL("../shared/service-master.generated.ts", import.meta.url), output);
++}
++
++if (import.meta.main) {
++  main(process.argv.slice(2)).catch((error: Error) => {
++    console.error(`要確認: ${error.message}`);
++    process.exitCode = 1;
++  });
++}
+diff --git a/scripts/n02-station-index.test.ts b/scripts/n02-station-index.test.ts
+index 2b793695b5197a491d50f9598a73195df6f087e7..aba6a299537440a8b3c7b3e0ca16062b44d30145 100644
+--- a/scripts/n02-station-index.test.ts
++++ b/scripts/n02-station-index.test.ts
+@@ -11,15 +11,15 @@ const coordinateExceptions = new Map([
+   }],
+   ["003589:139.98437:35.7021", {
+     lng: 139.98422, lat: 35.70195,
+-    reason: "船橋: 野田線側の辞書値は野田線のみの平均と一致（21.5m差）。総武線側の辞書値は全地物平均と一致。",
++    reason: "船橋: 野田線側の辞書値は手で足した時に乗った路線（野田線）の地物だけで平均した値と一致（21.5m差）。総武線側の辞書値は全地物平均と一致。",
+   }],
+   ["002984:139.97046:35.86198", {
+     lng: 139.97074, lat: 35.86209,
+-    reason: "柏: 辞書値は野田線のみの平均と一致し、全地物平均とは28.0m差。",
++    reason: "柏: 辞書値は手で足した時に乗った路線（野田線）の地物だけで平均した値と一致し、全地物平均とは28.0m差。",
+   }],
+   ["002785:139.75238:35.98", {
+     lng: 139.75259, lat: 35.98003,
+-    reason: "春日部: 辞書値は野田線のみの平均と一致し、全地物平均とは19.2m差。",
++    reason: "春日部: 辞書値は手で足した時に乗った路線（野田線）の地物だけで平均した値と一致し、全地物平均とは19.2m差。",
+   }],
+ ]);
+ 
+diff --git a/shared/service-master.generated.ts b/shared/service-master.generated.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0145d597c897788dee574dacf3f6ec8be753331
+--- /dev/null
++++ b/shared/service-master.generated.ts
+@@ -0,0 +1,190 @@
++// Generated by scripts/generate-service.ts.
++import type { ServiceMasterEntry } from "./service-master";
++
++export const GENERATED_SERVICES: readonly ServiceMasterEntry[] = [
++  {
++    "id": "keisei-matsudo",
++    "pathId": "keisei-matsudo",
++    "displayName": "京成松戸線",
++    "ledgerNames": [
++      "京成松戸線",
++      "新京成線"
++    ],
++    "operator": "京成電鉄",
++    "segments": [
++      {
++        "formalLineName": "松戸線",
++        "formalLineKey": "松戸線|京成電鉄",
++        "from": {
++          "id": "003136",
++          "name": "松戸",
++          "lng": 139.90083,
++          "lat": 35.78454
++        },
++        "to": {
++          "id": "003747",
++          "name": "京成津田沼",
++          "lng": 140.02484,
++          "lat": 35.68364
++        }
++      }
++    ],
++    "blocks": [
++      {
++        "id": "keisei-matsudo/b1",
++        "from": {
++          "id": "003136",
++          "name": "松戸",
++          "lng": 139.90083,
++          "lat": 35.78454
++        },
++        "to": {
++          "id": "003747",
++          "name": "京成津田沼",
++          "lng": 140.02484,
++          "lat": 35.68364
++        },
++        "stations": [
++          {
++            "id": "003115",
++            "name": "上本郷",
++            "lng": 139.91584,
++            "lat": 35.78938
++          },
++          {
++            "id": "003109",
++            "name": "松戸新田",
++            "lng": 139.92233,
++            "lat": 35.79066
++          },
++          {
++            "id": "003116",
++            "name": "みのり台",
++            "lng": 139.92879,
++            "lat": 35.78934
++          },
++          {
++            "id": "003105",
++            "name": "八柱",
++            "lng": 139.9375,
++            "lat": 35.79142
++          },
++          {
++            "id": "003085",
++            "name": "常盤平",
++            "lng": 139.94943,
++            "lat": 35.80315
++          },
++          {
++            "id": "003095",
++            "name": "五香",
++            "lng": 139.96577,
++            "lat": 35.79729
++          },
++          {
++            "id": "003111",
++            "name": "元山",
++            "lng": 139.97567,
++            "lat": 35.79032
++          },
++          {
++            "id": "003143",
++            "name": "くぬぎ山",
++            "lng": 139.97567,
++            "lat": 35.78233
++          },
++          {
++            "id": "003164",
++            "name": "北初富",
++            "lng": 139.9898,
++            "lat": 35.77656
++          },
++          {
++            "id": "003146",
++            "name": "新鎌ヶ谷",
++            "lng": 139.99871,
++            "lat": 35.77981
++          },
++          {
++            "id": "003178",
++            "name": "初富",
++            "lng": 140.00046,
++            "lat": 35.77197
++          },
++          {
++            "id": "003227",
++            "name": "鎌ヶ谷大仏",
++            "lng": 140.01394,
++            "lat": 35.75785
++          },
++          {
++            "id": "003238",
++            "name": "二和向台",
++            "lng": 140.02373,
++            "lat": 35.75388
++          },
++          {
++            "id": "003265",
++            "name": "三咲",
++            "lng": 140.02854,
++            "lat": 35.74918
++          },
++          {
++            "id": "003327",
++            "name": "滝不動",
++            "lng": 140.02629,
++            "lat": 35.73801
++          },
++          {
++            "id": "003388",
++            "name": "高根公団",
++            "lng": 140.02944,
++            "lat": 35.73042
++          },
++          {
++            "id": "003425",
++            "name": "高根木戸",
++            "lng": 140.03499,
++            "lat": 35.7266
++          },
++          {
++            "id": "003459",
++            "name": "北習志野",
++            "lng": 140.04232,
++            "lat": 35.72151
++          },
++          {
++            "id": "003493",
++            "name": "習志野",
++            "lng": 140.0428,
++            "lat": 35.71537
++          },
++          {
++            "id": "003535",
++            "name": "薬園台",
++            "lng": 140.0367,
++            "lat": 35.7091
++          },
++          {
++            "id": "003603",
++            "name": "前原",
++            "lng": 140.02752,
++            "lat": 35.70065
++          },
++          {
++            "id": "003694",
++            "name": "新津田沼",
++            "lng": 140.02373,
++            "lat": 35.69018
++          }
++        ]
++      }
++    ],
++    "sources": [
++      "国土数値情報「鉄道データ」N02（2025年度版）"
++    ],
++    "verifiedAt": null,
++    "verificationStatus": "draft",
++    "note": "generate-service.ts v1、N02 2025年度版。 京成津田沼から先の千葉線への直通は対象外。"
++  }
++];

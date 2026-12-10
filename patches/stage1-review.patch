@@ -1,0 +1,118 @@
+diff --git a/scripts/n02-station-index-line-keys.test.ts b/scripts/n02-station-index-line-keys.test.ts
+index 3ad626b..75b5488 100644
+--- a/scripts/n02-station-index-line-keys.test.ts
++++ b/scripts/n02-station-index-line-keys.test.ts
+@@ -1,5 +1,6 @@
+ import { expect, test } from "bun:test";
+ import { RIDDEN_LINE_GEOMETRIES } from "../client/src/assets/visited-lines";
++import { SERVICE_MASTER } from "../shared/service-master";
+ import stations from "./data/n02-2025-stations.json";
+ 
+ test("every N02 station line key has a visited-lines geometry", () => {
+@@ -8,3 +9,19 @@ test("every N02 station line key has a visited-lines geometry", () => {
+   expect(stationKeys.length).toBeGreaterThan(0);
+   expect(missing).toEqual([]);
+ });
++
++test("master segment endpoints have indexed station and formal-line pairs", () => {
++  const indexPairs = new Set(stations.map(({ id, formalLineKey }) => `${id} ${formalLineKey}`));
++  const missing = new Set<string>();
++  for (const { id, segments } of SERVICE_MASTER) {
++    for (const { formalLineKey, from, to } of segments) {
++      for (const station of [from, to]) {
++        const pair = `${station.id} ${formalLineKey}`;
++        if (!indexPairs.has(pair)) missing.add(`${id} ${pair}`);
++      }
++    }
++  }
++  // N02 ends the Chuo Line at Kanda here. Tokyo is a real terminus in
++  // the master and has N02 rows on other lines, as its segment note explains.
++  expect([...missing]).toEqual(["jr-chuo-rapid 003766 中央線|東日本旅客鉄道"]);
++});
+diff --git a/scripts/n02-station-index.test.ts b/scripts/n02-station-index.test.ts
+index 64e1301..2b79369 100644
+--- a/scripts/n02-station-index.test.ts
++++ b/scripts/n02-station-index.test.ts
+@@ -1,37 +1,59 @@
+ import { describe, expect, test } from "bun:test";
+-import { stationRefById } from "../shared/service-master";
++import { SERVICE_MASTER } from "../shared/service-master";
+ import stations from "./data/n02-2025-stations.json";
+ 
+-const samples = [
+-  ["003876", "府中本町"],
+-  ["003547", "西船橋"],
+-  ["003004", "南浦和"],
+-  ["003771", "北府中"],
+-  ["003187", "東松戸"],
+-  ["002914", "大宮"],
+-  ["003248", "京成高砂"],
+-  ["003125", "印旛日本医大"],
+-  ["003766", "東京"],
+-  ["003700", "新宿"],
+-  ["003764", "初台"],
+-  ["003791", "幡ヶ谷"],
+-] as const;
++// Key the exceptions by the exact dictionary occurrence so that a new variant
++// of an existing ID still fails, including a third coordinate for 船橋.
++const coordinateExceptions = new Map([
++  ["003006:139.64717:35.84559", {
++    lng: 139.6474, lat: 35.84573,
++    reason: "武蔵浦和: 全地物を等重みで平均すると辞書との差は25.9m。辞書値の算出方法は未特定。",
++  }],
++  ["003589:139.98437:35.7021", {
++    lng: 139.98422, lat: 35.70195,
++    reason: "船橋: 野田線側の辞書値は野田線のみの平均と一致（21.5m差）。総武線側の辞書値は全地物平均と一致。",
++  }],
++  ["002984:139.97046:35.86198", {
++    lng: 139.97074, lat: 35.86209,
++    reason: "柏: 辞書値は野田線のみの平均と一致し、全地物平均とは28.0m差。",
++  }],
++  ["002785:139.75238:35.98", {
++    lng: 139.75259, lat: 35.98003,
++    reason: "春日部: 辞書値は野田線のみの平均と一致し、全地物平均とは19.2m差。",
++  }],
++]);
++
++const masterRefs = SERVICE_MASTER.flatMap(({ segments, blocks }) => [
++  ...segments.flatMap(({ from, to, via }) => [from, to, ...(via ?? [])]),
++  ...blocks.flatMap(({ from, to, stations }) => [from, to, ...(stations ?? [])]),
++]);
++const keyFor = ({ id, lng, lat }: (typeof masterRefs)[number]) => `${id}:${lng}:${lat}`;
++const samples = [...new Map(masterRefs.map((station) => [keyFor(station), station])).values()];
+ 
+ describe("N02 2025 station index", () => {
+-  test.each(samples)("%s %s reproduces the current master", (id, name) => {
+-    const expected = stationRefById(id);
+-    expect(expected?.name).toBe(name);
+-    const rows = stations.filter((station) => station.id === id);
+-    expect(rows.some((station) => station.name === name)).toBe(true);
++  test.each(samples.map((station) => {
++    const exception = coordinateExceptions.get(keyFor(station));
++    return [`${station.id} ${station.name}`, exception?.reason ?? "辞書と一致", station] as const;
++  }))("%s — %s", (_label, _reason, expected) => {
++    const rows = stations.filter(({ id }) => id === expected.id);
++    // Official N02 writes 笹塚 while the master writes 笹塚.
++    const n02Name = expected.id === "003806" ? "笹塚" : expected.name;
++    expect(rows.some(({ name }) => name === n02Name)).toBe(true);
++    const known = coordinateExceptions.get(keyFor(expected));
+     for (const { id, lng, lat } of rows) {
+       expect({ id, lng, lat }).toEqual({
+-        id: expected?.id,
+-        lng: expected?.lng,
+-        lat: expected?.lat,
++        id: expected.id,
++        lng: known?.lng ?? expected.lng,
++        lat: known?.lat ?? expected.lat,
+       });
+     }
+   });
+ 
++  test("all known coordinate exceptions still refer to the master", () => {
++    const sampleKeys = new Set(samples.map(keyFor));
++    expect([...coordinateExceptions.keys()].filter((key) => !sampleKeys.has(key))).toEqual([]);
++  });
++
+   test("transfer rows include the same station group on JR and other operators", () => {
+     const linesFor = (id: string) =>
+       stations.filter((station) => station.id === id).map((station) => station.formalLineKey);
