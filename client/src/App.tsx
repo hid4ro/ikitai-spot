@@ -1,4 +1,5 @@
 import { createPortal } from "react-dom";
+import { MAP_INK } from "./map-ink";
 import {
   useCallback,
   useEffect,
@@ -5857,7 +5858,7 @@ function VisitedMapSection({
     const map = liveMapRef.current;
     if (!map || variant !== "spots" || !map.getLayer("list-spot-points-circle")) return;
     const selected = ["==", ["get", "id"], spotSelection?.id ?? -1];
-    const signal = getComputedStyle(document.documentElement).getPropertyValue("--signal").trim();
+    const signal = MAP_INK.signal;
     map.setPaintProperty("list-spot-points-circle", "circle-color", ["case", ["get", "visited"], "#64748b", signal]);
     map.setPaintProperty("list-spot-points-circle", "circle-opacity", ["case", selected, 1, ["case", ["get", "visited"], .7, 1]]);
     map.setPaintProperty("list-spot-points-circle", "circle-stroke-color", "#fff");

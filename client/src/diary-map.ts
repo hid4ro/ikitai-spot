@@ -3,6 +3,7 @@ import { diaryNamedStationPoint, diaryRailStations } from "../../shared/diary-ra
 import { diaryTransitGeometry } from "./diary-transit";
 import { haversineKm } from "./line-geometry";
 import type { MapLibreLike } from "./map-helpers.mjs";
+import { MAP_INK } from "./map-ink";
 
 export type DiaryFocus = "bike" | number | null;
 type Position = [number, number];
@@ -181,9 +182,8 @@ export const DIARY_LAYER_ORDER = ["diary-unknown", "diary-routed", "diary-statio
 export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatures> | null, focus: DiaryFocus) {
   if (data && !map.getSource(PATH_SOURCE)) map.addSource(PATH_SOURCE, { type: "geojson", data });
   if (!map.getSource(PATH_SOURCE)) return;
-  const css = getComputedStyle(document.documentElement);
-  const lineColor = ["match", ["get", "mode"], ...diaryModes.flatMap((mode) => [mode, css.getPropertyValue("--mode-" + mode).trim()]),
-    css.getPropertyValue("--mode-unknown").trim()];
+  const lineColor = ["match", ["get", "mode"], ...diaryModes.flatMap((mode) => [mode, MAP_INK.mode[mode]]),
+    MAP_INK.mode.unknown];
   const lineWidth = typeof focus === "number" ? ["case", ["==", ["get", "index"], focus], 9, 6] : 6;
   const lineOpacity = focus === "bike" ? ["case", ["==", ["get", "mode"], "bike"], 1, 0.3] : 1;
   const visibility = data ? "visible" : "none";
@@ -207,7 +207,7 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
       ? (typeof lineOpacity === "number" ? 0.5 : ["*", lineOpacity, 0.5]) : lineOpacity);
   }
   const stations = "diary-stations";
-  const stationColor = css.getPropertyValue("--mode-train").trim();
+  const stationColor = MAP_INK.mode.train;
   if (!map.getLayer(stations)) {
     map.addLayer({ id: stations, type: "circle", source: PATH_SOURCE,
       filter: ["all", ["==", ["geometry-type"], "Point"], ["has", "station"]],
@@ -216,7 +216,7 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
   }
   map.setPaintProperty(stations, "circle-stroke-width", ["case", [">", ["get", "radius"], 2], 2.5, 0]);
   map.setPaintProperty(stations, "circle-color", ["case", ["==", ["get", "confidence"], "unknown"],
-    css.getPropertyValue("--mode-unknown").trim(), css.getPropertyValue("--diary-stay").trim()]);
+    MAP_INK.mode.unknown, MAP_INK.stay]);
   map.setPaintProperty(stations, "circle-stroke-color", stationColor);
   const stationOpacity = typeof focus === "number"
     ? ["case", ["==", ["get", "index"], focus], 1, 0.3] : lineOpacity;
@@ -228,12 +228,12 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
   if (!map.getLayer(stays)) {
     map.addLayer({ id: stays, type: "circle", source: PATH_SOURCE,
       filter: ["all", ["==", ["geometry-type"], "Point"], ["!", ["has", "station"]]],
-      paint: { "circle-radius": 6, "circle-stroke-width": 2.5, "circle-color": css.getPropertyValue("--diary-stay").trim(),
-        "circle-stroke-color": css.getPropertyValue("--accent").trim() },
+      paint: { "circle-radius": 6, "circle-stroke-width": 2.5, "circle-color": MAP_INK.stay,
+        "circle-stroke-color": MAP_INK.accent },
     });
   }
   map.setPaintProperty(stays, "circle-radius", typeof focus === "number" ? ["case", ["==", ["get", "index"], focus], 9, 6] : 6);
-  map.setPaintProperty(stays, "circle-stroke-color", css.getPropertyValue("--accent").trim());
+  map.setPaintProperty(stays, "circle-stroke-color", MAP_INK.accent);
   map.setLayoutProperty(stays, "visibility", visibility);
   // The footprints always sit above the ghost underlay (record fills,
   // ridden lines, unvisited spots), even when one of those was added
