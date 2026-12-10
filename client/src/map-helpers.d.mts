@@ -113,6 +113,12 @@ export type MapLibreLike = {
      prefecture loads) use it to keep the boundary paint order. */
   addLayer: (layer: Record<string, unknown>, beforeId?: string) => void;
   getLayer: (id: string) => unknown;
+  /* Raise a layer (to the top without beforeId): the 日記 tab lifts
+     its footprints above the ghost underlay every paint, since a
+     record layer added later (a background load, a remount reusing
+     the map) would otherwise land on top of them. Optional so the
+     minimal fakes in tests need not carry it. */
+  moveLayer?: (id: string, beforeId?: string) => void;
 };
 
 export type PlaceListMapHandle = {

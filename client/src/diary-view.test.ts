@@ -41,7 +41,8 @@ test("touring totals use the bike segments and the stays between them", () => {
 test("diary layer switching hides and restores the other overlays", () => {
   const visibility = (variant: "diary" | "spots" | "municipalities", layer: string) =>
     variantPaintOps(variant).layout.find(op => op.layer === layer && op.name === "visibility")?.value;
-  expect(visibility("diary", "visited-areas-fill")).toBe("none");
+  // The 日記 tab keeps the visited fill as a faint underlay (2026-12-09).
+  expect(visibility("diary", "visited-areas-fill")).toBe("visible");
   expect(visibility("spots", "visited-areas-fill")).toBe("visible");
   expect(visibility("municipalities", "visited-areas-fill")).toBe("visible");
   expect(visibility("diary", "visited-areas-outline")).toBe("visible");

@@ -30,12 +30,13 @@ import {
   unriddenRemainderLegsForSelection,
   variantPaintOps,
   type MapMountKeys,
+  type RecordMapVariant,
   type UnriddenGhostResult,
   type UnriddenLineFeature,
 } from "./map-variant";
 
 const paintValue = (
-  variant: "spots" | "municipalities" | "lines",
+  variant: RecordMapVariant,
   layer: string,
   name: string,
 ) =>
@@ -43,7 +44,7 @@ const paintValue = (
     (op) => op.layer === layer && op.name === name,
   )?.value;
 const layoutValue = (
-  variant: "spots" | "municipalities" | "lines",
+  variant: RecordMapVariant,
   layer: string,
   name: string,
 ) =>
@@ -126,6 +127,42 @@ describe("variantPaintOps", () => {
     expect(
       paintValue("spots", "visited-areas-outline", "line-opacity"),
     ).toEqual(["interpolate", ["linear"], ["zoom"], 7, 0.22, 10, 0.32]);
+  });
+
+  test("on the 日記 tab the record families are a fainter underlay under the footprints (2026-12-09)", () => {
+    // Visible underlay, one step fainter than the other tabs' ghosts.
+    for (const layer of ["visited-areas-fill", "visited-fill-circle", "visited-lines-color", "visited-lines-unknown", "ghost-spots-circle"]) {
+      expect(layoutValue("diary", layer, "visibility")).toBe("visible");
+    }
+    expect(paintValue("diary", "visited-areas-fill", "fill-opacity")).toBe(0.08);
+    expect(paintValue("diary", "visited-fill-circle", "circle-opacity")).toBe(0.06);
+    expect(paintValue("diary", "visited-fill-circle", "circle-stroke-opacity")).toBe(0.14);
+    expect(paintValue("diary", "visited-lines-color", "line-opacity")).toBe(0.22);
+    expect(paintValue("diary", "visited-lines-color", "line-width")).toBe(2);
+    expect(paintValue("diary", "visited-lines-unknown", "line-opacity")).toBe(0.12);
+    // No casing, no focus highlights, no unridden ghost, no hero spot dots.
+    for (const layer of [
+      "visited-lines-casing",
+      "visited-focus-fill", "visited-focus-fill-only", "visited-focus-outline", "visited-focus-circle",
+      "visited-focus-outer-outline", "designated-city-focus-wards-outline",
+      "visited-line-focus-halo", "visited-line-focus-casing", "visited-line-focus-color",
+      "unridden-lines-ghost", "unridden-lines-focus", "list-spot-points-circle",
+    ]) {
+      expect(layoutValue("diary", layer, "visibility")).toBe("none");
+    }
+  });
+
+  test("the 日記 change leaves the other tabs' values as they were", () => {
+    for (const variant of ["spots", "municipalities", "lines"] as const) {
+      for (const layer of ["visited-areas-fill", "visited-fill-circle", "visited-lines-casing", "visited-lines-color", "visited-lines-unknown"]) {
+        expect(layoutValue(variant, layer, "visibility")).toBe("visible");
+      }
+      expect(layoutValue(variant, "ghost-spots-circle", "visibility")).toBe(variant === "spots" ? "none" : "visible");
+    }
+    expect(paintValue("lines", "visited-areas-fill", "fill-opacity")).toBe(0.1);
+    expect(paintValue("municipalities", "visited-lines-color", "line-opacity")).toBe(0.32);
+    expect(paintValue("municipalities", "visited-lines-casing", "line-opacity")).toBe(0.15);
+    expect(paintValue("lines", "visited-lines-casing", "line-opacity")).toBe(0.55);
   });
 
   test("every op targets a layer the unified map actually mounts", () => {

@@ -174,6 +174,10 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
   return { type: "FeatureCollection", features };
 }
 
+/* Bottom to top: the dotted unknown legs, the routed legs, the
+   stations, the stays. */
+export const DIARY_LAYER_ORDER = ["diary-unknown", "diary-routed", "diary-stations", "diary-stays"] as const;
+
 export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatures> | null, focus: DiaryFocus) {
   if (data && !map.getSource(PATH_SOURCE)) map.addSource(PATH_SOURCE, { type: "geojson", data });
   if (!map.getSource(PATH_SOURCE)) return;
@@ -231,6 +235,10 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
   map.setPaintProperty(stays, "circle-radius", typeof focus === "number" ? ["case", ["==", ["get", "index"], focus], 9, 6] : 6);
   map.setPaintProperty(stays, "circle-stroke-color", css.getPropertyValue("--accent").trim());
   map.setLayoutProperty(stays, "visibility", visibility);
+  // The footprints always sit above the ghost underlay (record fills,
+  // ridden lines, unvisited spots), even when one of those was added
+  // after the diary layers: lift them to the top in drawing order.
+  if (data) for (const id of DIARY_LAYER_ORDER) if (map.getLayer(id)) map.moveLayer?.(id);
   map.getSource(PATH_SOURCE)?.setData(data ?? diaryFeatures([]));
 }
 

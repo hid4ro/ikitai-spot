@@ -75,6 +75,20 @@ export const GHOST_SPOT_PAINT: Record<string, unknown> = {
    remount) left behind. Layers a mount may not have created
    (no lines recorded, no shaped municipalities, no spots) are
    skipped by applyVariantPaint. */
+/* The 日記 tab's underlay (ひろむ 2026-12-09): the record families
+   show under the day's footprints, one step fainter than the other
+   tabs' ghosts so a map zoomed into one town never competes with
+   the route itself. The ridden lines drop their casing and keep a
+   thin core; the unvisited spots keep GHOST_SPOT_PAINT as-is. */
+export const DIARY_GHOST = {
+  areaFill: 0.08,
+  circle: 0.06,
+  circleStroke: 0.14,
+  lineColor: 0.22,
+  lineWidth: 2,
+  lineUnknown: 0.12,
+} as const;
+
 export function variantPaintOps(variant: RecordMapVariant): {
   paint: LayerPaintOp[];
   layout: LayerLayoutOp[];
@@ -89,17 +103,17 @@ export function variantPaintOps(variant: RecordMapVariant): {
       {
         layer: "visited-areas-fill",
         name: "fill-opacity",
-        value: municipalitiesHero ? 0.38 : 0.1,
+        value: municipalitiesHero ? 0.38 : diary ? DIARY_GHOST.areaFill : 0.1,
       },
       {
         layer: "visited-fill-circle",
         name: "circle-opacity",
-        value: municipalitiesHero ? 0.22 : 0.07,
+        value: municipalitiesHero ? 0.22 : diary ? DIARY_GHOST.circle : 0.07,
       },
       {
         layer: "visited-fill-circle",
         name: "circle-stroke-opacity",
-        value: municipalitiesHero ? 0.5 : 0.18,
+        value: municipalitiesHero ? 0.5 : diary ? DIARY_GHOST.circleStroke : 0.18,
       },
       {
         layer: "visited-areas-outline",
@@ -110,7 +124,7 @@ export function variantPaintOps(variant: RecordMapVariant): {
       {
         layer: "visited-lines-casing",
         name: "line-opacity",
-        value: linesHero ? 0.55 : 0.15,
+        value: linesHero ? 0.55 : diary ? 0 : 0.15,
       },
       {
         layer: "visited-lines-casing",
@@ -120,12 +134,12 @@ export function variantPaintOps(variant: RecordMapVariant): {
       {
         layer: "visited-lines-color",
         name: "line-opacity",
-        value: linesHero ? 0.95 : 0.32,
+        value: linesHero ? 0.95 : diary ? DIARY_GHOST.lineColor : 0.32,
       },
       {
         layer: "visited-lines-color",
         name: "line-width",
-        value: linesHero ? 3.5 : 2,
+        value: linesHero ? 3.5 : diary ? DIARY_GHOST.lineWidth : 2,
       },
       {
         /* The unknown paint IS the unridden look (thin, at the
@@ -133,7 +147,7 @@ export function variantPaintOps(variant: RecordMapVariant): {
            as the other tab's underlay it drops with the family. */
         layer: "visited-lines-unknown",
         name: "line-opacity",
-        value: linesHero ? 0.25 : 0.15,
+        value: linesHero ? 0.25 : diary ? DIARY_GHOST.lineUnknown : 0.15,
       },
       /* Spot dots: the hero paint is the mount spec (0.6) on the
          スポット tab. On the record tabs the layer is hidden by
@@ -172,21 +186,29 @@ export function variantPaintOps(variant: RecordMapVariant): {
         name: "visibility",
         value: spotsHero ? "visible" : "none",
       },
-      /* The ghost-spots underlay only on the record tabs: on the
-         スポット tab the hero dots show the same unvisited
-         spots, so the ghost would double them. */
+      /* The ghost-spots underlay on the record tabs and the 日記
+         tab: on the スポット tab the hero dots show the same
+         unvisited spots, so the ghost would double them. */
       {
         layer: "ghost-spots-circle",
         name: "visibility",
-        value: spotsHero || diary ? "none" : "visible",
+        value: spotsHero ? "none" : "visible",
       },
       // Unvisited outlines omit every ledger municipality. Keep its
       // companion outline visible in diary mode to avoid holes in coverage.
       { layer: "visited-areas-outline", name: "visibility", value: "visible" },
       { layer: "unvisited-areas-outline", name: "visibility", value: "visible" },
+      /* On the 日記 tab the record families stay as a faint
+         underlay; the ridden lines' casing goes (the core alone
+         is enough at the diary's strength). */
       ...[
         "visited-areas-fill", "visited-fill-circle",
-        "visited-lines-casing", "visited-lines-color", "visited-lines-unknown",
+        "visited-lines-color", "visited-lines-unknown",
+      ].map((layer) => ({ layer, name: "visibility", value: "visible" })),
+      { layer: "visited-lines-casing", name: "visibility", value: diary ? "none" : "visible" },
+      /* The focus highlights belong to the record tabs' own taps;
+         the 日記 tab never focuses a municipality or a line. */
+      ...[
         "visited-focus-fill", "visited-focus-fill-only", "visited-focus-outline", "visited-focus-circle",
         "visited-focus-outer-outline", "designated-city-focus-wards-outline",
         "visited-line-focus-halo", "visited-line-focus-casing", "visited-line-focus-color",
