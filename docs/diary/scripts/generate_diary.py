@@ -272,7 +272,7 @@ def build(day_str, now, *, day_data=None, railways=None, ride_hint=None, dt01_co
         events.sort(key=lambda e: e[0])
         prev_stay_name = None
         prev_stay_address = None
-        for _, kind, obj in events:
+        for event_index, (_, kind, obj) in enumerate(events):
             if kind == "gap":
                 a, b = obj
                 lines.append("- " + fmt_t(a) + "〜" + fmt_t(b) + " 記録なし（位置が取得できなかった時間帯）")
@@ -304,7 +304,11 @@ def build(day_str, now, *, day_data=None, railways=None, ride_hint=None, dt01_co
                 to_addr = fs[-1]["address"] or "不明"
                 if t0 < t1:
                     travel_origin = fs[0]["address"] or prev_stay_address
-                    mode, source, line_name = classify(fs, travel_origin or from_addr, to_addr, railways, ride_hint, dt01_connected)
+                    known_stays = 0 < event_index < len(events) - 1 and all(
+                        events[i][1] == "item" and events[i][2]["kind"] == "stay"
+                        for i in (event_index - 1, event_index + 1))
+                    mode, source, line_name = classify(fs, travel_origin or from_addr, to_addr, railways,
+                                                       ride_hint, dt01_connected, known_stays=known_stays)
                     movement = {
                         "kind": "move", **interval, "mode": mode, "modeSource": source, "distanceKm": round(dist_km, 3),
                         "fromMunicipality": address_parts(travel_origin)[0][:100],

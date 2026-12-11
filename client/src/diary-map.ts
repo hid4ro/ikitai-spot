@@ -86,7 +86,7 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
         } else {
           features.push({
             type: "Feature", geometry: { type: "LineString", coordinates: segment.coords },
-            properties: { index, mode: item.mode, confidence: "routed" },
+            properties: { index, mode: item.mode, confidence: item.roadRoute.basis.estimate ?? "routed" },
           });
         }
         last = segment.coords.at(-1);
@@ -165,7 +165,7 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
     }
     reach(index, item.mode, item.path[0]);
     if (item.path.length >= 2) {
-      if (item.mode === "bike" || item.mode === "walk" || item.mode === "road") {
+      if (item.mode === "cycle" || item.mode === "bike" || item.mode === "walk" || item.mode === "road") {
         features.push({
           type: "Feature", geometry: { type: "LineString", coordinates: item.path },
           properties: { index, mode: item.mode, confidence: "routed" },
@@ -191,6 +191,7 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
   const tracks = [
     { id: "diary-unknown", confidence: "unknown", dash: [0, 2] },
     { id: "diary-routed", confidence: "routed" },
+    { id: "diary-estimate", confidence: "endpoints", dash: [2, 2] },
     { id: "diary-return", confidence: "overrun-return", dash: [3, 2] },
   ];
   for (const { id, confidence, dash } of tracks) {

@@ -8,7 +8,7 @@ const latitude = z.number().min(-90).max(90);
 const longitude = z.number().min(-180).max(180);
 const text = z.string().max(200);
 
-export const diaryModes = ["train", "walk", "road", "bike", "unknown"] as const;
+export const diaryModes = ["train", "walk", "cycle", "road", "bike", "unknown"] as const;
 export type DiaryMode = typeof diaryModes[number];
 
 const confidence = z.enum(["confirmed", "inferred", "unknown"]);
@@ -67,7 +67,7 @@ const roadRoute = z.object({
     kind: z.enum(["road", "gap"]),
     coords: z.array(z.tuple([longitude, latitude])).min(2),
   })),
-  basis: z.object({ road: z.number().int().nonnegative(), gap: z.number().int().nonnegative(),
+  basis: z.object({ estimate: z.literal("endpoints").optional(), road: z.number().int().nonnegative(), gap: z.number().int().nonnegative(),
     snapped: z.number().int().nonnegative(), dropped: z.number().int().nonnegative() }),
 });
 
@@ -88,7 +88,7 @@ const item = z.discriminatedUnion("kind", [
     ...interval,
     role: z.literal("overrun-return").optional(),
     mode: z.enum(diaryModes),
-    modeSource: z.enum(["intercom", "estimate", "rail", "speed", "none"]),
+    modeSource: z.enum(["intercom", "estimate", "rail", "speed", "speed-short", "none"]),
     distanceKm: z.number().nonnegative(),
     lineName: text.optional(),
     transit: diaryTransitSchema.optional(),
@@ -100,8 +100,8 @@ const item = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("gap"), ...interval }),
 ]).refine((item) => item.kind !== "move" || item.transit === undefined || item.mode === "train" || item.mode === "road", {
   message: "路線の記録は電車または鉄道を含む道路移動に追加してください",
-}).refine(item => item.kind !== "move" || !item.roadRoute || item.mode === "bike" || item.mode === "walk" || item.mode === "road", {
-  message: "道路形状は車、バイクまたは徒歩の移動に追加してください",
+}).refine(item => item.kind !== "move" || !item.roadRoute || item.mode === "cycle" || item.mode === "bike" || item.mode === "walk" || item.mode === "road", {
+  message: "道路形状は車、バイク、自転車または徒歩の移動に追加してください",
 });
 
 export type DiaryItem = z.infer<typeof item>;

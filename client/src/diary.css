@@ -58,6 +58,7 @@
 :root {
   --accent-soft: #dcebdd;
   --mode-train: #14532d;
+  --mode-cycle: #0369a1;
   --mode-walk: #7d8f83;
   --mode-road: #475569;
   --mode-bike: #ea580c;
@@ -76,7 +77,8 @@
   :root:not([data-theme="light"]) {
     --accent-soft: #1f3a26;
     --mode-train: #4ade80;
-    --mode-walk: #9aa79c;
+    --mode-cycle: #38bdf8;
+  --mode-walk: #9aa79c;
     --mode-road: #94a3b8;
     --mode-bike: #fb923c;
     --mode-unknown: #4a564c;
@@ -90,6 +92,7 @@
 :root[data-theme="dark"] {
   --accent-soft: #1f3a26;
   --mode-train: #4ade80;
+  --mode-cycle: #38bdf8;
   --mode-walk: #9aa79c;
   --mode-road: #94a3b8;
   --mode-bike: #fb923c;

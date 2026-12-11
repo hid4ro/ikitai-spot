@@ -116,15 +116,17 @@ class Motion:
     speed: float
     distance_km: float
     fast_fixes: list
+    p90: float
+    short: bool
 
 
-def measure(fixes):
+def measure(fixes, known_stays=False):
     speeds, fast_fixes = [], {}
     distance_m = covered_seconds = 0.0
     duration = (fixes[-1]["ts_end"] - fixes[0]["ts"]).total_seconds()
     for first, second in zip(fixes, fixes[1:]):
         seconds = (second["ts"] - first["ts_end"]).total_seconds()
-        if not 20 <= seconds <= 180 or any((fix.get("acc_m") or 0) > 150 for fix in (first, second)):
+        if not 10 <= seconds <= 180 or any((fix.get("acc_m") or 0) > 150 for fix in (first, second)):
             continue
         metres = haversine_m(first["lat"], first["lng"], second["lat"], second["lng"])
         speed = metres * 3.6 / seconds
@@ -135,31 +137,42 @@ def measure(fixes):
         covered_seconds += seconds
         if speed >= 10:
             fast_fixes[first["ts"]], fast_fixes[second["ts"]] = first, second
-    if len(speeds) < 2 or covered_seconds < duration * 0.4:
+    short = len(speeds) == 1
+    if short:
+        direct = haversine_m(fixes[0]["lat"], fixes[0]["lng"], fixes[-1]["lat"], fixes[-1]["lng"])
+        if not known_stays or direct < 300:
+            return None
+    elif not speeds or covered_seconds < duration * 0.4:
         return None
-    return Motion(median(speeds), distance_m / 1000, list(fast_fixes.values()))
+    return Motion(median(speeds), distance_m / 1000, list(fast_fixes.values()),
+                  sorted(speeds)[math.ceil(len(speeds) * .9) - 1], short)
 
 
-def classify(fixes, from_addr, to_addr, railways=None, ride_hint=None, dt01_connected=None):
+def classify(fixes, from_addr, to_addr, railways=None, ride_hint=None, dt01_connected=None, *, known_stays=None):
     """Return a mode, its evidence, and a railway line name when identifiable.
 
     dt01_connected(start, end) can be wired to a future connection log. It
     returns True for a connection, False for observed disconnection, or None.
     """
     start, end = fixes[0]["ts"], fixes[-1]["ts_end"]
-    motion = measure(fixes)
+    if known_stays is None:
+        known_stays = all(addr and addr not in ("不明", "不明な場所") for addr in (from_addr, to_addr))
+    motion = measure(fixes, known_stays)
     if motion is None:
         return "unknown", "none", None
     rail = railways.match(motion.fast_fixes) if railways and motion.speed >= 12 else None
     if rail:
         return "train", "rail", rail[1]
-    if 1 <= motion.speed <= 8:
-        return "walk", "speed", None
-    if 12 <= motion.speed <= 110:
+    source = "speed-short" if motion.short else "speed"
+    if 12 <= motion.speed <= 110 or motion.p90 > 35:
         dt01 = dt01_connected(start, end) if dt01_connected else None
         if dt01 is True:
             return "bike", "intercom", None
         if dt01 is None and motion.distance_km >= 1.2 and ride_hint and ride_hint(start, end, from_addr, to_addr):
             return "bike", "estimate", None
-        return "road", "speed", None
+        return "road", source, None
+    if 1 <= motion.speed <= 7:
+        return "walk", source, None
+    if 7 < motion.speed <= 22 and motion.p90 <= 28 and not (railways and railways.match(fixes)):
+        return "cycle", source, None
     return "unknown", "none", None

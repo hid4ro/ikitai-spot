@@ -1,7 +1,7 @@
 import { itemMinutes, type DiaryEntry, type DiaryItem, type DiaryMode, type DiaryMove, type DiaryStay } from "../../shared/diary";
 
 export const diaryModeLabels: Record<DiaryMode, string> = {
-  train: "電車", walk: "徒歩", road: "道路移動", bike: "バイク", unknown: "不明",
+  train: "電車", walk: "徒歩", cycle: "自転車", road: "道路移動", bike: "バイク", unknown: "不明",
 };
 
 export function modeColor(mode: DiaryMode): string {
@@ -107,7 +107,7 @@ export function timelineRows(items: readonly DiaryItem[]) {
     const across = rows.at(-1)?.item;
     if (!item) continue;
     if (item.kind === "stay" && prev?.item.kind === "stay" && across?.kind === "move" &&
-      across.mode !== "bike" && across.mode !== "train" && across.distanceKm < 1 && itemMinutes(across) < 15 &&
+      across.mode !== "cycle" && across.mode !== "bike" && across.mode !== "train" && across.distanceKm < 1 && itemMinutes(across) < 15 &&
       prev.item.place === item.place && prev.item.municipality === item.municipality) {
       rows.pop();
       prev.item = { ...prev.item, end: item.end };
