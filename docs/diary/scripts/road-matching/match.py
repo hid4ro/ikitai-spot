@@ -10,18 +10,18 @@ import math, heapq, os, glob
 import numpy as np
 
 R = 6371008.8
+VEHICLE = dict(oneway=True, speed=(3, 130), radius=60, scale=1.5, candidates=3,
+               beta=300, ratio=1.6, snap=45, endpoints=None)
 MODES = {
-    # 速さの範囲 km/h。motor はオートバイ（高速道路を含む）。
-    "motor": {"col": 0, "oneway": True, "speed": (3.0, 130.0)},
-    "car": {"col": 2, "oneway": True, "speed": (3.0, 130.0)},
-    "foot": {"col": 1, "oneway": False, "speed": (1.0, 8.0)},
+    "motor": dict(VEHICLE, col=0),
+    "car": dict(VEHICLE, col=2),
+    "foot": dict(col=1, oneway=False, speed=(1, 8), radius=35, scale=1.2,
+                 candidates=5, beta=120, ratio=1.8, snap=25, endpoints=1500),
+    "cycle": dict(col=3, oneway=True, speed=(5, 35), radius=45, scale=1.3,
+                  candidates=4, beta=200, ratio=1.6, snap=35, endpoints=5000),
 }
-RADIUS = 60.0          # 寄せる半径 m（精度があれば max(60, 精度×1.5)）
-CANDS = 3              # 1点あたりの候補の数
-RATIO = 1.6            # 経路の長さ ÷ 直線の長さ の上限
 SHORT = 150.0          # 直線がこれより短い区間は、比ではなく「直線＋300m 以内」で見る
 DETOUR = 800.0         # 比が上限を超えても、回り道が 800m 以内なら認める（インターの輪・交差点の回り込み）
-BETA = 300.0           # 遷移の確率のゆるさ m
 CELL = 0.002           # 候補探しの格子（度）
 
 def hav(a, b):
@@ -52,7 +52,7 @@ class Graph:
                 z = np.load(f)
                 for (u, v), (la, oa, lb, ob), ln, w, ow in zip(z["uv"], z["coords"], z["length"], z["w"], z["oneway"]):
                     # Older tile sets have the shared motor and foot weights.
-                    column = 0 if mode == "car" and len(w) == 2 else m["col"]
+                    column = m["col"] if m["col"] < len(w) else (2 if len(w) >= 3 else 0)
                     wt = float(w[column])
                     if wt < 0:
                         continue
@@ -99,7 +99,7 @@ class Graph:
                     d = math.hypot(px, py)
                     if d <= radius:
                         found[k] = (d, f, (lat + py / ky, lon + px / kx))
-        best = sorted(found.items(), key=lambda kv: kv[1][0])[:CANDS]
+        best = sorted(found.items(), key=lambda kv: kv[1][0])[:MODES[self.mode]["candidates"]]
         return [{"edge": k, "dist": d, "f": f, "pt": pt} for k, (d, f, pt) in best]
 
     def route(self, a, b, limit):
@@ -158,7 +158,7 @@ def match(g, points, mode="motor"):
     m = MODES[mode]
     pts, dropped = [], 0
     for i, (t, lat, lon, acc) in enumerate(points):
-        radius = max(RADIUS, (acc or 0) * 1.5)
+        radius = max(m["radius"], (acc or 0) * m["scale"])
         c = g.candidates(lat, lon, radius)
         if c:
             pts.append((i, t, (lat, lon), max(10.0, acc or 10.0), c))
@@ -183,7 +183,7 @@ def match(g, points, mode="motor"):
                 r = g.route(ca, cb, limit)
                 if r is None:
                     continue
-                s = pscore[ka][0] + eb - abs(r[0] - gc) / BETA
+                s = pscore[ka][0] + eb - abs(r[0] - gc) / m["beta"]
                 if s > best[0]:
                     best = (s, ka, r)
             score.append(best)
@@ -195,24 +195,29 @@ def match(g, points, mode="motor"):
     if cur:
         chains.append(cur)
     # 後ろからたどって区間を作る
-    segments = []
+    segments, offsets = [], []
     for ch in chains:
         steps = ch["steps"]
         k = max(range(len(steps[-1][5])), key=lambda q: steps[-1][5][q][0])
         picked = []
         for s in range(len(steps) - 1, 0, -1):
+            offsets.append(steps[s][3][k]["dist"])
             _, ka, r = steps[s][5][k]
             picked.append((steps[s - 1], steps[s], r))
             k = ka
+        offsets.append(steps[0][3][k]["dist"])
         picked.reverse()
         for a, b, r in picked:
             gc = hav(a[2], b[2])
             dt = max(1.0, b[1] - a[1])
             ok = r is not None
             if ok:
-                ok = (r[0] <= gc + 300) if gc < SHORT else (r[0] / gc <= RATIO or r[0] - gc <= DETOUR)
+                ok = (r[0] <= gc + 300) if gc < SHORT else (r[0] / gc <= m["ratio"] or r[0] - gc <= DETOUR)
                 v = r[0] / dt * 3.6
-                ok = ok and (gc < SHORT or m["speed"][0] <= v <= m["speed"][1])
+                if mode in ("foot", "cycle"):
+                    ok = r[0] <= gc * m["ratio"] and m["speed"][0] <= v <= m["speed"][1]
+                else:
+                    ok = ok and (gc < SHORT or m["speed"][0] <= v <= m["speed"][1])
             segments.append({"kind": "road" if ok else "gap", "i": a[0], "j": b[0],
                              "coords": r[1] if ok else [a[2], b[2]],
                              "route_m": round(r[0]) if r else None, "line_m": round(gc),
@@ -228,4 +233,4 @@ def match(g, points, mode="motor"):
         filled.append(s)
     basis = {"road": sum(s["kind"] == "road" for s in filled), "gap": sum(s["kind"] == "gap" for s in filled),
              "snapped": len(pts), "dropped": dropped}
-    return {"segments": filled, "basis": basis}
+    return {"segments": filled, "basis": basis, "offsets": offsets}

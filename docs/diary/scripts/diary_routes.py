@@ -6,6 +6,7 @@ from tempfile import NamedTemporaryFile
 import argparse
 import json
 import os
+from statistics import median
 import subprocess
 import sys
 
@@ -17,7 +18,7 @@ def epoch(value):
     return datetime.fromisoformat(value).timestamp()
 
 
-def enrich(day, evidence_dir, tiles, tracks=None, *, markdown_only=False):
+def enrich(day, evidence_dir, tiles, tracks=None, *, markdown_only=False, stats=None):
     tracks = {epoch(start): fixes for start, fixes in (tracks or {}).items()}
     options = {"anchors": {}}
     config = evidence_dir / day["date"] / "routes.json"
@@ -52,12 +53,13 @@ def enrich(day, evidence_dir, tiles, tracks=None, *, markdown_only=False):
     gaps = [(epoch(item["start"]), epoch(item["end"]))
             for item in day.get("items", []) if item["kind"] == "gap"]
     for index, item in enumerate(day.get("items", [])):
-        if item["kind"] != "move" or item["mode"] not in ("bike", "walk", "road"):
+        if item["kind"] != "move" or item["mode"] not in ("bike", "walk", "road", "cycle"):
             continue
         if item.get("transit", {}).get("legs"):
             # The rail evidence covers part of a mixed move, while its raw
             # endpoint bounds do not isolate the car portion.
             continue
+        item.pop("roadRoute", None)
         points = tracks.get(epoch(item["start"]), [])
         path = item.get("path", [])
         if len(points) < 2 and len(path) >= 2:
@@ -66,22 +68,24 @@ def enrich(day, evidence_dir, tiles, tracks=None, *, markdown_only=False):
         if len(points) < 2:
             continue
         try:
-            mode = {"bike": "motor", "road": "car", "walk": "foot"}[item["mode"]]
+            mode = {"cycle": "cycle", "bike": "motor", "road": "car", "walk": "foot"}[item["mode"]]
             # Known car endpoints support an estimated route even with no
             # intermediate fixes. Road and bike fix sequences retain gaps.
-            covered_gaps = [] if mode == "car" and len(points) == 2 else gaps
-            item["roadRoute"] = road_route(points, covered_gaps, tiles, mode)
+            covered_gaps = [] if mode in ("car", "foot", "cycle") and len(points) == 2 else gaps
+            result = road_route(points, covered_gaps, tiles, mode)
+            if accepted(result, points, mode, path):
+                item["roadRoute"] = {"geometry": result["geometry"], "basis": result["basis"]}
+            elif stats is not None:
+                stats["rejected"] += 1
         except Exception:
             print(f"道路経路の推測をスキップしました（区間 {index + 1}）", file=sys.stderr)
     return day
 
 
 def road_route(points, gaps, tiles, mode):
-    # Keep the upstream matcher unchanged. It can bridge short detours under
-    # its absolute allowance, while diary rendering applies the 1.6 ratio gate.
     if str(HERE / "road-matching") not in sys.path:
         sys.path.insert(0, str(HERE / "road-matching"))
-    from match import Graph, RATIO, SHORT, hav, match
+    from match import Graph, MODES, SHORT, hav, match
 
     if any(a[0] >= b[0] for a, b in zip(points, points[1:])):
         raise ValueError("fix times must increase")
@@ -95,12 +99,13 @@ def road_route(points, gaps, tiles, mode):
         if any(a[0] < end and start < b[0] for start, end in gaps):
             chains.append([])
         chains[-1].append(b)
-    geometry = []
+    geometry, offsets = [], []
     basis = dict(road=0, gap=0, snapped=0, dropped=0)
     for chain in chains:
         if len(chain) < 2:
             continue
         result = match(graph, chain, mode)
+        offsets.extend(result["offsets"])
         basis["snapped"] += result["basis"]["snapped"]
         basis["dropped"] += result["basis"]["dropped"]
         cursor = 0
@@ -115,14 +120,39 @@ def road_route(points, gaps, tiles, mode):
             connector(cursor, i)
             raw_distance = hav(chain[i][1:3], chain[j][1:3])
             routed_distance = sum(hav(a, b) for a, b in zip(segment["coords"], segment["coords"][1:]))
-            if segment["kind"] == "road" and (raw_distance < SHORT or routed_distance <= raw_distance * RATIO):
+            if segment["kind"] == "road" and (raw_distance < SHORT or routed_distance <= raw_distance * MODES[mode]["ratio"]):
                 basis["road"] += 1
                 geometry.append({"kind": "road", "coords": [[lng, lat] for lat, lng in segment["coords"]]})
             else:
                 connector(i, j)
             cursor = j
         connector(cursor, len(chain) - 1)
-    return {"geometry": geometry, "basis": basis}
+    if len(points) == 2:
+        basis["estimate"] = "endpoints"
+    return {"geometry": geometry, "basis": basis, "offsets": offsets}
+
+
+def accepted(result, points, mode, path):
+    """Gate the entire move. Never serialize matcher diagnostics."""
+    from match import MODES, hav
+    params = MODES[mode]
+    basis = result["basis"]
+    offsets = result.get("offsets", [])
+    if not offsets or median(offsets) > params["snap"] or all((p[3] or 0) >= 150 for p in points):
+        return False
+    if not basis["road"] or basis["road"] < .6 * (basis["road"] + basis["gap"]):
+        return False
+
+    def length(coords):
+        return sum(hav(a[::-1], b[::-1]) for a, b in zip(coords, coords[1:]))
+
+    original = length(path if len(path) >= 2 else [p[1:3][::-1] for p in points])
+    routed = sum(length(part["coords"]) for part in result["geometry"])
+    if len(points) == 2 and params["endpoints"]:
+        direct = hav(points[0][1:3], points[1][1:3])
+        if direct > params["endpoints"] or routed > direct * 1.4:
+            return False
+    return original > 0 and .8 * original <= routed <= 1.4 * original
 
 
 def main():
@@ -148,7 +178,8 @@ def main():
                     coverage=None, digest=None, firsts=[], items=[]) if args.markdown_only else json.loads(source.read_text()))
         fix_file = args.tracks / (date + ".json") if args.tracks else None
         tracks = json.loads(fix_file.read_text()) if fix_file and fix_file.is_file() else None
-        staged = enrich(day, args.evidence, args.tiles, tracks, markdown_only=args.markdown_only)
+        stats = {"rejected": 0}
+        staged = enrich(day, args.evidence, args.tiles, tracks, markdown_only=args.markdown_only, stats=stats)
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.destination, delete=False) as output:
             temporary = Path(output.name)
             json.dump(staged, output, ensure_ascii=False, allow_nan=False)
@@ -158,7 +189,8 @@ def main():
             temporary.unlink()
         moves = [item for item in staged.get("items", []) if item["kind"] == "move"]
         print(date, len(moves), sum(bool(item.get("transit", {}).get("legs")) for item in moves),
-              sum(bool(item.get("roadRoute", {}).get("geometry")) for item in moves))
+              sum(item.get("role") == "overrun-return" for item in moves),
+              sum(bool(item.get("roadRoute", {}).get("geometry")) for item in moves), stats["rejected"])
 
 
 if __name__ == "__main__":

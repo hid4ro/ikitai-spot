@@ -21,3 +21,52 @@ def test_speed_overlap_is_conservative():
     assert classify(fixes([0, 250, 500, 833]), "", "")[0] == "road"
     assert classify(fixes([0, 250, 500, 1250]), "", "")[0] == "road"
     assert classify(fixes([0, 150, 300, 450]), "", "")[0] == "cycle"
+
+
+def test_parallel_paths_and_rejection(tmp_path):
+    import numpy as np
+    from diary_routes import accepted, road_route
+
+    np.savez(tmp_path / "10_10.npz", uv=[[1, 2], [3, 4]],
+             coords=[[1, 1, 1, 1.005], [1.0003, 1, 1.0003, 1.005]],
+             length=[556, 556], w=[[1] * 4] * 2, oneway=[0, 0])
+    points = [(i * 180, 1.00008, 1 + i * .002, 15) for i in range(3)]
+    route = road_route(points, [], tmp_path, "foot")
+    assert accepted(route, points, "foot", [])
+    assert all(y == 1 for s in route["geometry"] for x, y in s["coords"])
+    assert not accepted(route, [(*p[:3], 150) for p in points], "foot", [])
+    assert not accepted({**route, "offsets": [26, 27]}, points, "foot", [])
+    assert not accepted({**route, "basis": {"road": 1, "gap": 1}}, points, "foot", [])
+    assert not accepted(route, points, "foot", [[1, 1], [1.02, 1]])
+
+
+def test_cycle_estimate_and_old_permissions(tmp_path):
+    import numpy as np
+    from diary_routes import accepted, road_route
+
+    points = [(0, 1, 1, 5), (1000, 1, 1.027, 5)]
+    for weights in ([1, -1], [-1, -1, 1], [-1, -1, -1, 1]):
+        np.savez(tmp_path / "10_10.npz", uv=[[1, 2]], coords=[[1, 1, 1, 1.027]],
+                 length=[3002], w=[weights], oneway=[0])
+        route = road_route(points, [], tmp_path, "cycle")
+        assert accepted(route, points, "cycle", [])
+        assert route["basis"]["estimate"] == "endpoints"
+        assert not accepted(route, points, "foot", [])
+
+
+def test_low_precision_falls_back_without_changing_path(tmp_path, monkeypatch):
+    import numpy as np
+    import json
+    from types import SimpleNamespace
+    from diary_routes import enrich, epoch
+    np.savez(tmp_path / "10_10.npz", uv=[[1, 2]], coords=[[1, 1, 1, 1.004]],
+             length=[445], w=[[1, 1]], oneway=[0])
+    start = "2035-02-01T01:00:00Z"
+    path = [[1, 1], [1.004, 1]]
+    item = dict(kind="move", mode="walk", start=start, end="2035-02-01T01:06:00Z", path=path)
+    day = dict(date="2035-02-01", items=[item])
+    monkeypatch.setattr("diary_routes.subprocess.run", lambda *a, **kw: SimpleNamespace(stdout=json.dumps(day)))
+    tracks = {start: [(epoch(start), 1, 1, 150), (epoch(start)+360, 1, 1.004, 150)]}
+    stats = {"rejected": 0}
+    assert enrich(day, tmp_path, tmp_path, tracks, stats=stats) == day
+    assert stats["rejected"] == 1
