@@ -5,7 +5,7 @@ import {
   type DiaryFirst, type DiaryItem, type DiaryMode, type DiaryModeTimes,
 } from "../../shared/diary";
 import { api } from "./api";
-import { diaryItems, diaryModeLabels, diaryTime, diaryToday, durationLabel, modeColor, shortDate, timelineRows, touringSummary } from "./diary-view";
+import { turnbackLabel, diaryItems, diaryModeLabels, diaryTime, diaryToday, durationLabel, modeColor, shortDate, timelineRows, touringSummary } from "./diary-view";
 import { diaryTransitLineColor } from "./diary-transit";
 import "./diary.css";
 
@@ -203,7 +203,7 @@ export function DiarySection({ model, onOpenFirst }: { model: ReturnType<typeof 
                 {item.kind === "stay" && (
                   <button type="button" className="diary-stay" aria-expanded={address === index}
                     onClick={() => { setAddress(address === index ? null : index); setFocus(focus === index ? null : index); }}>
-                    <strong>{item.place}</strong>
+                    <strong>{turnbackLabel(items,index) ?? item.place}</strong>
                     <span>{item.municipality}　{durationLabel(itemMinutes(item))}{repeats > 1 ? "　" + repeats + "回に分かれて記録" : ""}</span>
                     {address === index && <span>{item.address}　{diaryTime(item.start, entry.date)}〜{diaryTime(item.end, entry.date)}</span>}
                   </button>
@@ -219,6 +219,7 @@ export function DiarySection({ model, onOpenFirst }: { model: ReturnType<typeof 
                     </button>
                     {item.transit?.legs.length ? (
                       <div className="diary-transit">
+                        {turnbackLabel(items,index)}
                         <div className="diary-transit-lines">{item.transit.legs.map((leg, i) => (
                           <Fragment key={i}>
                             {i > 0 && <span aria-hidden="true">›</span>}

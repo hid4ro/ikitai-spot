@@ -19,3 +19,23 @@ test("turn back only along the incoming service within spatial and time limits",
   const near = network.map(n=>({...n,stations:n.stations.map(s=>s.name==="仮乙"?{...s,lng:1.0243}:s)}));
   expect(findTurnback(leg,stay,{...next,lng:1.0243,start:time(23)},near)).toBeUndefined();
 });
+
+import { addReturns } from "./stage-diary-transit";
+import { turnbackLabel } from "../client/src/diary-view";
+import type { DiaryMove } from "../shared/diary";
+const move: DiaryMove={kind:"move",mode:"train",modeSource:"rail",start:time(0),end:time(10),distanceKm:3,
+  path:[[1,1],[1.027,1]],transit:{version:1,basis:"words",confidence:"confirmed",sources:[],legs:[leg]}};
+test("stage once and preserve the original observations",()=>{
+  const gap={kind:"gap" as const,start:time(23),end:time(24)};
+  const original=[move,stay,gap,next];
+  const before=JSON.stringify(original);
+  const options={anchors:{},network};
+  const result=addReturns(original,options);
+  expect(result[0]).toMatchObject({path:move.path,transit:{legs:[{...leg,overrunTo:"仮丙"}]}});
+  expect(result[2]).toMatchObject({role:"overrun-return",start:stay.end,end:next.start,path:[[1.027,1],[1.0135,1]]});
+  expect(result.slice(1).filter(i=>i.kind!=="move")).toEqual([stay,gap,next]);
+  expect(JSON.stringify(original)).toBe(before);
+  expect(addReturns(result,options)).toEqual(result);
+  expect(turnbackLabel(result,0)).toContain("仮乙 で降りるつもりが 仮丙");
+  expect(turnbackLabel(result,1)).toContain("待ち 12 分");
+});

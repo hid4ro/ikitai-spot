@@ -12,6 +12,7 @@ export type DiaryMode = typeof diaryModes[number];
 
 const confidence = z.enum(["confirmed", "inferred", "unknown"]);
 const transitLeg = z.object({
+  overrunTo: text.min(1).optional(),
   line: text.min(1),
   lineId: text.min(1).optional(),
   from: text.min(1),
@@ -79,6 +80,7 @@ const item = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("move"),
     ...interval,
+    role: z.literal("overrun-return").optional(),
     mode: z.enum(diaryModes),
     modeSource: z.enum(["intercom", "estimate", "rail", "speed", "none"]),
     distanceKm: z.number().nonnegative(),

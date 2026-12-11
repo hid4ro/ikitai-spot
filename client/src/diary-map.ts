@@ -135,7 +135,7 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
           if (line.length >= 2) {
             features.push({
               type: "Feature", geometry: { type: "LineString", coordinates: line },
-              properties: { index, mode: "train", confidence: "routed" },
+              properties: { index, mode: "train", confidence: item.role ?? "routed" },
             });
             last = line.at(-1);
           }
@@ -186,6 +186,7 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
   const tracks = [
     { id: "diary-unknown", confidence: "unknown", dash: [0, 2] },
     { id: "diary-routed", confidence: "routed" },
+    { id: "diary-return", confidence: "overrun-return", dash: [3, 2] },
   ];
   for (const { id, confidence, dash } of tracks) {
     if (!map.getLayer(id)) {
@@ -197,8 +198,8 @@ export function paintDiary(map: MapLibreLike, data: ReturnType<typeof diaryFeatu
       });
     }
     map.setLayoutProperty(id, "visibility", visibility);
-    map.setPaintProperty(id, "line-color", lineColor);
-    map.setPaintProperty(id, "line-width", confidence === "unknown" ? (typeof lineWidth === "number" ? lineWidth / 2 : ["*", lineWidth, 0.5]) : lineWidth);
+    map.setPaintProperty(id, "line-color", confidence === "overrun-return" ? "#fff" : lineColor);
+    map.setPaintProperty(id, "line-width", confidence !== "routed" ? (typeof lineWidth === "number" ? lineWidth / 2 : ["*", lineWidth, 0.5]) : lineWidth);
     map.setPaintProperty(id, "line-opacity", confidence === "unknown"
       ? (typeof lineOpacity === "number" ? 0.5 : ["*", lineOpacity, 0.5]) : lineOpacity);
   }

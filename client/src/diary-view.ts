@@ -118,3 +118,14 @@ export function timelineRows(items: readonly DiaryItem[]) {
   }
   return rows;
 }
+
+export function turnbackLabel(items: readonly DiaryItem[], index: number) {
+  const item = items[index];
+  const back = items.slice(index+1).find(i => i.kind !== "gap" && (item?.kind==="stay" || i.kind==="move"));
+  if (back?.kind !== "move" || !back.role) return;
+  const leg = back.transit?.legs[0];
+  if (!leg) return;
+  if (item?.kind==="stay") return `${leg.from} で折り返し（待ち ${Math.round(itemMinutes(item))} 分）`;
+  if (item?.kind==="move" && item.transit?.legs.at(-1)?.overrunTo)
+    return `${leg.to} で降りるつもりが ${leg.from} まで乗り過ごし`;
+}

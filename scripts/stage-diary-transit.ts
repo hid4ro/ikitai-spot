@@ -1,6 +1,7 @@
 import { diaryItems } from "../client/src/diary-view";
 import { diaryEntrySchema, diaryTransitSchema, saveDiarySchema } from "../shared/diary";
-import { runTrial, type RunOptions } from "./trial-diary-routes";
+import type { DiaryItem, DiaryMove } from "../shared/diary";
+import { findTurnback, runTrial, type RunOptions } from "./trial-diary-routes";
 
 function jstClock(value: string) {
   return new Date(Date.parse(value)+9*3_600_000).toISOString().slice(11,16);
@@ -53,7 +54,31 @@ export function stageDiaryTransit(input: unknown, options: StageOptions) {
       })),
     }};
   });
-  return saveDiarySchema.parse({...day,items});
+  const staged = saveDiarySchema.parse({...day,items});
+  return saveDiarySchema.parse({...staged, items:staged.items && addReturns(staged.items,options)});
+}
+
+export function addReturns(items: DiaryItem[], options: RunOptions): DiaryItem[] {
+  const output = [...items];
+  const events = items.flatMap((item,i)=>item.kind==="gap" ? [] : [i]);
+  // Insert backwards so the original event indices stay stable, including gaps.
+  for (let n=events.length-3; n>=0; n--) {
+    const i=events[n]!, j=events[n+1]!, k=events[n+2]!;
+    const move=items[i]!, wait=items[j]!, next=items[k]!;
+    if (move.kind!=="move" || move.role || !move.transit || wait.kind!=="stay" ||
+        (next.kind==="move" && next.role) || Date.parse(move.end)>Date.parse(wait.start)) continue;
+    const leg=move.transit.legs.at(-1);
+    if (!leg || leg.overrunTo || leg.confidence==="unknown") continue;
+    const turn=findTurnback(leg,wait,next,options.network);
+    if (!turn) continue;
+    output[i]={...move,transit:{...move.transit,legs:[...move.transit.legs.slice(0,-1),
+      {...leg,overrunTo:turn.back.from}]}};
+    const back: DiaryMove={ kind:"move", role:"overrun-return", mode:"train", modeSource:"rail",
+      start:wait.end, end:next.start, path:[turn.x,turn.y], distanceKm:turn.km,
+      transit:{version:1, confidence:"inferred",basis:"geo-time",sources:[],legs:[turn.back]} };
+    output.splice(j+1,0,back);
+  }
+  return output;
 }
 
 if(import.meta.main){
