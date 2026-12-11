@@ -13,7 +13,7 @@ const reference = ({kind,at,ref}:ContextEvidence)=>({kind,at,ref});
 export type Anchor = { point: LngLat; source: string; uncertaintyM?: number; precision?: "fix" | "address" | "facility" | "locality" };
 type AddressAnchor = Anchor & { address: string; precision: "fix" | "address" | "facility" | "locality" };
 export type RunOptions = { anchors: Record<string, Anchor>; excluded?: string[]; addresses?: AddressAnchor[];
-  context?: ContextEvidence[] };
+  network?: RailNetwork; context?: ContextEvidence[] };
 
 const precision = { fix: 0, address: 1, facility: 2, locality: 3 };
 function normalizeAddress(text: string) {
@@ -35,11 +35,9 @@ function resolveAnchor(addresses: AddressAnchor[], text: string, fallback?: Anch
   return best;
 }
 const clock = (h: string, m: string) => (+h + (+h < 4 ? 24 : 0)) * 60 + +m;
-const network = DIARY_RAIL_SERVICES.map((service) => ({
+export const defaultRailNetwork = DIARY_RAIL_SERVICES.map((service) => ({
   service, stations: diaryRailStations(service.id), loop: serviceIsLoop(service.id),
 })).filter(({ stations }) => stations.length >= 2);
-const stations = [...new Map(network.flatMap((n) => n.stations).map((s) => [s.id,s])).values()];
-
 export function readTimeline(markdown: string): Row[] {
   const lines = (markdown.split(/^## 時系列\s*$/m)[1] ?? "").split(/^## /m)[0] ?? "";
   return lines.split("\n").flatMap((line) => {
@@ -55,7 +53,18 @@ export function readTimeline(markdown: string): Row[] {
   });
 }
 
-export function namedStations(text: string) {
+export type RailNetwork = readonly {
+  service: Pick<typeof DIARY_RAIL_SERVICES[number], "id" | "displayName" | "ledgerNames" | "segments">;
+  stations: ReturnType<typeof diaryRailStations>;
+  loop: boolean;
+}[];
+
+const routeMinutes=(km:number, transfers:number)=>km/40*60+transfers*5;
+
+function trialFor(network: RailNetwork) {
+const stations = [...new Map(network.flatMap((n) => n.stations).map((s) => [s.id,s])).values()];
+
+function namedStations(text: string) {
   const mentions = Array.from(text.matchAll(/駅/g)).flatMap(match => {
     const prefix = text.slice(0, match.index);
     const matches = stations.filter(station => prefix.endsWith(station.name));
@@ -131,7 +140,7 @@ function candidates(from: string, to: string, fromAnchor: Anchor | undefined, to
   const toCandidates=endpointCandidates(to,"to",toAnchor,toObservation,context,markdownLines);
   const starts=fromCandidates.entries, ends=toCandidates.entries;
   const fixedStations=namedStations(routeText).map(station=>station.name);
-  const routeMinutes=(km:number, transfers:number)=>km/40*60+transfers*5;
+
   const containsOrdered=(path:string[], ordered:string[])=>{
     let index=-1;
     return ordered.every(station=>{
@@ -203,7 +212,7 @@ function candidates(from: string, to: string, fromAnchor: Anchor | undefined, to
       Math.abs(choices[0].minutes-choices[1].minutes)>1e-6) ? choices[0] : null };
 }
 
-export function runTrial(markdown: string, options: RunOptions) {
+function runTrial(markdown: string, options: RunOptions) {
   const rows=readTimeline(markdown);
   const moves=rows.filter(r=>r.kind==="move");
   const date=/^# 自動日記 (\d{4}-\d{2}-\d{2})/m.exec(markdown)?.[1];
@@ -246,8 +255,49 @@ export function runTrial(markdown: string, options: RunOptions) {
   return {results, possibleContinuations, displayedRowKm:Math.round(moves.filter(r=>!options.excluded?.includes(r.id)).reduce((sum,r)=>sum+(r.displayKm??0),0)*10)/10};
 }
 
+
+  return { runTrial, namedStations };
+}
+const standard = trialFor(defaultRailNetwork);
+export const namedStations = standard.namedStations;
+export function runTrial(markdown: string, options: RunOptions) {
+  return (options.network ? trialFor(options.network) : standard).runTrial(markdown, options);
+}
+
 if(import.meta.main){
   const [markdown,options]=Bun.argv.slice(2);
   if(!markdown||!options) throw new Error("Usage: bun scripts/trial-diary-routes.ts diary.md anchors.json");
   console.log(JSON.stringify(runTrial(await Bun.file(markdown).text(),await Bun.file(options).json()),null,2));
+}
+
+import type { DiaryItem, TransitLeg } from "../shared/diary";
+
+function startPoint(item: DiaryItem | undefined): LngLat | undefined {
+  if (item?.kind === "move") return item.path[0];
+  if (item?.kind === "stay" && item.lng !== null && item.lat !== null) return [item.lng, item.lat];
+}
+
+export function findTurnback(leg: TransitLeg, wait: DiaryItem, next: DiaryItem,
+  network: RailNetwork = defaultRailNetwork) {
+  const x = startPoint(wait), y = startPoint(next);
+  if (wait.kind !== "stay" || !x || !y || Date.parse(wait.end)-Date.parse(wait.start)>45*60000) return;
+  const minutes = (Date.parse(next.start)-Date.parse(wait.end))/60000;
+  const plausible = (km: number) => minutes >= routeMinutes(km,0)*0.5 && minutes <= routeMinutes(km,0)*2.5+2;
+  const lines = network.filter(({service}) => service.displayName===leg.line && (!leg.lineId || service.id===leg.lineId));
+  if (lines.length !== 1) return;
+  const {service, stations} = lines[0]!;
+  const names = [leg.from, ...leg.via, leg.to];
+  const points = names.map(name => stations.find(s => s.name===name)).map((s): LngLat | undefined => s && [s.lng,s.lat]);
+  const end = points.at(-1);
+  if (!end || haversineKm(x,end)>0.3) return;
+  let km = 0;
+  for (let i=points.length-2; i>=0; --i) {
+    const point = points[i];
+    if (!point) return;
+    km += haversineKm(point,points[i+1]!);
+    if (haversineKm(y,point)<=0.3 && haversineKm(point,end)>=0.5 && plausible(km)) {
+      return { x, y, km, back: { line:leg.line, lineId:service.id, from:leg.to, to:names[i]!,
+        via:names.slice(i+1,-1).reverse(), confidence:"inferred" as const } };
+    }
+  }
 }
