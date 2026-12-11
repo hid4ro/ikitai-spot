@@ -259,12 +259,25 @@ function runTrial(markdown: string, options: RunOptions) {
 }
 
 
-  return { runTrial, namedStations };
+  return { runTrial, namedStations, candidates };
 }
 const standard = trialFor(defaultRailNetwork);
 export const namedStations = standard.namedStations;
 export function runTrial(markdown: string, options: RunOptions) {
   return (options.network ? trialFor(options.network) : standard).runTrial(markdown, options);
+}
+
+// Reuse the trial search when the sidecar has coordinates but no matching Markdown row.
+export function inferArrival(move: import("../shared/diary").DiaryMove, wait: DiaryItem, options:RunOptions) {
+  const to=startPoint(wait), from=move.path[0];
+  if (!to || !from || wait.kind!=="stay") return;
+  const trial=options.network ? trialFor(options.network) : standard;
+  const minutes=(Date.parse(move.end)-Date.parse(move.start))/60000;
+  const anchor=(point:LngLat):Anchor=>({point,precision:"fix",source:"fix"});
+  const result=trial.candidates("","",anchor(from),anchor(to),minutes,move.distanceKm,"");
+  return result.selected?.legs.map(({line,lineId,from,to,via})=>({
+    line,lineId,from,to,via,confidence:"inferred" as const,
+  }));
 }
 
 if(import.meta.main){
@@ -305,7 +318,8 @@ export function findTurnback(leg: TransitLeg, wait: DiaryItem, next: DiaryItem,
       const approach = projectSection(lineKey,prior,end,assets);
       const whole = projectSection(lineKey,prior,x,assets);
       if (!approach || !whole || Math.abs(whole.km-approach.km-tail.km)>0.01) continue;
-      const stationName = [wait.place,wait.address].map(t=>t.normalize("NFKC").match(/([^\s、/()駅]+)駅/u)?.[1]).find(Boolean);
+      const stationName = [wait.place,wait.address].map(t=>t.normalize("NFKC")
+        .match(/([^\s、/()駅]{1,190})駅/u)?.[1]).find(Boolean);
       const nearby = stations.filter(s=>haversineKm(x,[s.lng,s.lat])<=0.3);
       const known = resolveHomonymousStations(nearby,s=>s.name===stationName);
       const match = known.length===1 ? known[0] : known.find(s=>s.name===stationName);

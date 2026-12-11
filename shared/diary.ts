@@ -40,7 +40,10 @@ export function diaryTransitService(leg: TransitLeg) {
   return matching.length === 1 ? matching[0] : undefined;
 }
 
-export const diaryTransitSchema = z.object({
+const validLeg = (leg:TransitLeg) => leg.offMaster
+  ? Object.hasOwn(RIDDEN_LINE_GEOMETRIES,leg.offMaster.lineKey) : Boolean(diaryTransitService(leg));
+
+const transitFor = (validate: typeof validLeg) => z.object({
   legs: z.array(transitLeg).max(20),
   confidence,
   basis: z.enum(["words", "ledger", "calendar", "pattern", "geo-time", "none"]),
@@ -58,8 +61,7 @@ export const diaryTransitSchema = z.object({
   const confidenceOrder = ["unknown", "inferred", "confirmed"] as const;
   if (route.legs.length === 0) return route.confidence === "unknown" && route.basis === "none";
   const lowest = Math.min(...route.legs.map((leg) => confidenceOrder.indexOf(leg.confidence)));
-  return route.confidence === confidenceOrder[lowest] && route.legs.every((leg) => leg.offMaster
-    ? Object.hasOwn(RIDDEN_LINE_GEOMETRIES,leg.offMaster.lineKey) : diaryTransitService(leg));
+  return route.confidence === confidenceOrder[lowest] && route.legs.every(validate);
 }, { message: "日記の路線・駅と確からしさを確認してください" });
 
 const roadRoute = z.object({
@@ -72,7 +74,7 @@ const roadRoute = z.object({
 });
 
 const interval = { start: instant, end: instant };
-const item = z.discriminatedUnion("kind", [
+const itemFor = (diaryTransitSchema: ReturnType<typeof transitFor>) => z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("stay"),
     ...interval,
@@ -104,7 +106,7 @@ const item = z.discriminatedUnion("kind", [
   message: "道路形状は車、バイク、自転車または徒歩の移動に追加してください",
 });
 
-export type DiaryItem = z.infer<typeof item>;
+export type DiaryItem = z.infer<ReturnType<typeof itemFor>>;
 export type DiaryMove = Extract<DiaryItem, { kind: "move" }>;
 export type DiaryStay = Extract<DiaryItem, { kind: "stay" }>;
 
@@ -129,7 +131,7 @@ export type DiaryCoverage = z.infer<typeof coverage>;
 const first = z.object({ kind: z.enum(["municipality", "line", "spot"]), label: text, refId: z.string().max(100).optional() });
 export type DiaryFirst = z.infer<typeof first>;
 
-export const diaryEntrySchema = z.object({
+const entryFor = (item: ReturnType<typeof itemFor>) => z.object({
   date: diaryDateSchema,
   generatedAt: instant.nullable(),
   status: diaryStatus,
@@ -146,7 +148,7 @@ export function diaryDateOffset(date: string, days: number): string {
   return new Date(Date.parse(date) + DAY_MS * days).toISOString().slice(0, 10);
 }
 
-export const saveDiarySchema = diaryEntrySchema.partial({ generatedAt: true, status: true, coverage: true, digest: true, firsts: true, items: true })
+const saveFor = (diaryEntrySchema: ReturnType<typeof entryFor>) => diaryEntrySchema.partial({ generatedAt: true, status: true, coverage: true, digest: true, firsts: true, items: true })
   .refine(({ markdown, status }) => status === "failed" || markdown.trim().length > 0, {
     path: ["markdown"],
     message: "日記の本文を入力してください",
@@ -162,3 +164,11 @@ export const saveDiarySchema = diaryEntrySchema.partial({ generatedAt: true, sta
     path: ["items"],
     message: "区間の開始と終了を日記の日付の04:00から翌04:00までに収めてください（日本時間）",
   });
+
+export function diarySchemas(validate: typeof validLeg = validLeg) {
+  const diaryTransitSchema = transitFor(validate);
+  const diaryEntrySchema = entryFor(itemFor(diaryTransitSchema));
+  return { diaryTransitSchema, diaryEntrySchema, saveDiarySchema:saveFor(diaryEntrySchema) };
+}
+
+export const {diaryTransitSchema,diaryEntrySchema,saveDiarySchema}=diarySchemas();

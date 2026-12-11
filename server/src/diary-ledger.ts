@@ -1,4 +1,4 @@
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import {
   resolveLoopSectionDirection, sectionsAreSameRide, serviceIsLoop, usableRiddenService,
@@ -47,9 +47,13 @@ export async function ledgerChanges(db:DiaryDB,date:string,rides:Ride[],policy=r
     if(!pair) continue;
     let row=rows.find(r=>policy.linked(r,ride.id));
     if(!row && !rows.some(r=>r.name===ride.name) && policy.canCreate(ride)) {
-      [row]=await db.insert(lines).values({name:ride.name,firstRiddenOn:date,serviceId:ride.id,
-        serviceLinkSource:"auto",serviceMatchVersion:SERVICE_MATCH_VERSION,masterVersion:SERVICE_MASTER_VERSION})
-        .onConflictDoNothing().returning();
+      // The legacy name column has no unique index. Check and insert in one SQLite statement.
+      await db.run(sql`INSERT INTO ridden_lines
+        (name,first_ridden_on,service_id,service_link_source,service_match_version,master_version,created_at)
+        SELECT ${ride.name},${date},${ride.id},'auto',${SERVICE_MATCH_VERSION},${SERVICE_MASTER_VERSION},${Date.now()}
+        WHERE NOT EXISTS (SELECT 1 FROM ridden_lines WHERE name=${ride.name} OR service_id=${ride.id})`);
+      const [winner]=await db.select().from(lines).where(eq(lines.name,ride.name));
+      if(winner && policy.linked(winner,ride.id)) row=winner;
       if(row) rows.push(row);
     }
     if(!row || row.rideState==="full") continue;
@@ -80,6 +84,7 @@ export async function ledgerChanges(db:DiaryDB,date:string,rides:Ride[],policy=r
     }
   }
   for(const section of saved) {
+    if(rows.some(r=>r.id===section.riddenLineId && r.rideState==="full")) continue;
     if(!section.diaryDate || !sources(section).includes(date) || keep.has(section.id)) continue;
     const remaining=sources(section).filter(d=>d!==date);
     const where=and(eq(sections.id,section.id),isNotNull(sections.diaryDate));
