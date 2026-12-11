@@ -144,6 +144,7 @@ export const riddenLineSections = sqliteTable(
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
     riddenLineId: integer("ridden_line_id").notNull(),
+    diaryDate: text("diary_date"),
     fromStationId: text("from_station_id").notNull(),
     fromStationName: text("from_station_name"),
     toStationId: text("to_station_id").notNull(),
@@ -192,4 +193,24 @@ export const settings = sqliteTable("settings", {
   deviceLat: real("device_lat"),
   deviceLng: real("device_lng"),
   deviceLocAt: integer("device_loc_at", { mode: "timestamp_ms" }),
+});
+
+export const stationCandidates = sqliteTable("diary_station_candidates", {
+  id: integer("id").primaryKey({autoIncrement:true}),
+  date: text("date").notNull(),
+  line: text("line").notNull(),
+  lineKey: text("line_key").notNull(),
+  stationName: text("station_name"),
+  lng: real("lng").notNull(),
+  lat: real("lat").notNull(),
+  source: text("source").notNull(),
+  category: text("category").notNull(),
+  reason: text("reason").notNull(),
+  resolved: integer("resolved",{mode:"boolean"}).notNull().default(false),
+});
+
+export const pendingSections = sqliteTable("diary_pending_sections", {
+  id: integer("id").primaryKey({autoIncrement:true}),
+  date: text("date").notNull(),
+  leg: text("leg",{mode:"json"}).$type<import("../../shared/diary").TransitLeg>().notNull(),
 });

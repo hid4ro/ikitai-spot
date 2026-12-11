@@ -1,3 +1,4 @@
+import { syncRail } from "./diary-rail";
 // Actions for 行きたいスポット通知.
 //
 // The spot registry is user-owned data: rows arrive from a Google Takeout /
@@ -607,6 +608,31 @@ export const Actions = {
     },
   }),
 
+  listDiaryStationCandidates: defineAction({
+    description: "Owner-only unresolved and resolved station observations.",
+    request: z.object({}),
+    response: z.object({candidates:z.array(z.object({
+      id:z.number(), date:diaryDateSchema, line:z.string(), lineKey:z.string(),
+      stationName:z.string().nullable(), lng:z.number(), lat:z.number(), category:z.string(),
+      source:z.string(), reason:z.string(), resolved:z.boolean(),
+    }))}),
+    async handler(ctx) {
+      if (!ctx.viewer?.isOwner) throw new Error("オーナーのみ利用できます");
+      return {candidates:await ctx.db<typeof schema>().select().from(schema.stationCandidates)};
+    },
+  }),
+
+  resolveDiaryStations: defineAction({
+    description: "Retry pending diary rail sections against the current master.",
+    request: z.object({}), response: okResponse,
+    async handler(ctx) {
+      if (!ctx.viewer?.isOwner) throw new Error("オーナーのみ利用できます");
+      await syncRail(ctx.db<typeof schema>());
+      ctx.invalidateQueries();
+      return {ok:true as const};
+    },
+  }),
+
   saveDiary: defineAction({
     description: "Imports the Space owner's generated diary JSON. Re-imports update the same date. A Markdown-only import keeps the timeline.",
     request: saveDiarySchema,
@@ -625,6 +651,7 @@ export const Actions = {
         .insert(schema.diaryEntries)
         .values({ date, ...content })
         .onConflictDoUpdate({ target: schema.diaryEntries.date, set: content });
+      await syncRail(ctx.db<typeof schema>(), items && {date,items});
       ctx.invalidateQueries();
       return { ok: true as const };
     },

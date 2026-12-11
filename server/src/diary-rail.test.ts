@@ -1,0 +1,45 @@
+import { createClient } from "@libsql/client";
+import { drizzle } from "drizzle-orm/libsql";
+import { readdir } from "node:fs/promises";
+import { expect, test } from "bun:test";
+import type { DiaryMove, TransitLeg } from "../../shared/diary";
+import * as schema from "./schema";
+import { syncRail } from "./diary-rail";
+
+const date="2035-02-01";
+const key="mock";
+const stations=["仮甲","仮乙","仮丙"].map((name,i)=>({id:String(i+1),name,lat:1,lng:1+i*.0135}));
+const line={id:"mock",name:"試験線α",keys:[key],stations};
+const outbound:TransitLeg={line:line.name,lineId:line.id,from:"仮乙",to:"仮丙",via:[],confidence:"inferred",overrunTo:"仮丙",
+  offMaster:{lineKey:key,fromPoint:[1.0135,1],toPoint:[1.027,1],stationName:"仮丙"}};
+const back:TransitLeg={...outbound,from:"仮丙",to:"仮乙",overrunTo:undefined,
+  offMaster:{...outbound.offMaster!,fromPoint:[1.027,1],toPoint:[1.0135,1]}};
+function ride(leg:TransitLeg):DiaryMove {
+  return {kind:"move",mode:"train",modeSource:"rail",start:date+"T01:00:00Z",end:date+"T01:03:00Z",
+    path:[],distanceKm:1.5,transit:{version:1,confidence:"inferred",basis:"geo-time",sources:[],legs:[leg]}};
+}
+
+async function database(){
+  const client=createClient({url:":memory:"});
+  const dir=new URL("../../drizzle/",import.meta.url);
+  for (const file of (await readdir(dir)).filter(f=>f.endsWith(".sql")).sort())
+    await client.executeMultiple(await Bun.file(new URL(file,dir)).text());
+  return {client,db:drizzle(client,{schema})};
+}
+
+test("one station for both directions, retries resolve the saved day",async()=>{
+  const {client,db}=await database();
+  try {
+    const items=[ride(outbound),ride(back)];
+    await db.insert(schema.diaryEntries).values({date,items,markdown:"original"});
+    for(let i=0;i<2;i++) await syncRail(db,{date,items},[{...line,stations:stations.slice(0,2)}]);
+    expect(await db.select().from(schema.stationCandidates)).toHaveLength(1);
+    expect(await db.select().from(schema.pendingSections)).toHaveLength(2);
+    await syncRail(db,undefined,[line]);
+    expect(await db.select().from(schema.pendingSections)).toHaveLength(0);
+    expect((await db.select().from(schema.stationCandidates))[0]?.resolved).toBe(true);
+    const [day]=await db.select().from(schema.diaryEntries);
+    expect(JSON.stringify(day?.items)).not.toContain("offMaster");
+    expect(day?.markdown).toBe("original");
+  } finally {client.close();}
+});

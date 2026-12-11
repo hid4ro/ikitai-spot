@@ -120,6 +120,13 @@
       "when": 1796475600000,
       "tag": "0017_diary_entries",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1796947200000,
+      "tag": "0018_diary_rail",
+      "breakpoints": true
     }
   ]
 }
