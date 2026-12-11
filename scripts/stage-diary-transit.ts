@@ -1,7 +1,7 @@
 import { diaryItems } from "../client/src/diary-view";
-import { diaryEntrySchema, diaryTransitSchema, saveDiarySchema } from "../shared/diary";
+import { diaryEntrySchema, diarySchemas } from "../shared/diary";
 import type { DiaryItem, DiaryMove } from "../shared/diary";
-import { findTurnback, runTrial, type RunOptions } from "./trial-diary-routes";
+import { findTurnback, inferArrival, runTrial, type RunOptions } from "./trial-diary-routes";
 
 function jstClock(value: string) {
   return new Date(Date.parse(value)+9*3_600_000).toISOString().slice(11,16);
@@ -15,6 +15,12 @@ const evidenceRank: Record<string, number> = {
 type StageOptions = RunOptions & { observedRail?: Record<string, unknown> };
 
 export function stageDiaryTransit(input: unknown, options: StageOptions) {
+  const {saveDiarySchema,diaryTransitSchema}=diarySchemas(options.network && (leg=>{
+    if (leg.offMaster) return Object.hasOwn(options.geometries ?? {},leg.offMaster.lineKey);
+    return leg.from!==leg.to && options.network!.filter(({service,stations})=>
+      service.displayName===leg.line && (!leg.lineId || service.id===leg.lineId) &&
+      [leg.from,...leg.via,leg.to].every(name=>stations.some(station=>station.name===name))).length===1;
+  }));
   const day=saveDiarySchema.parse(input);
   const trial=runTrial(day.markdown,options);
   const moves=day.items?.filter(item=>item.kind==="move")??[];
@@ -64,15 +70,27 @@ export function addReturns(items: DiaryItem[], options: StageOptions): DiaryItem
   // Insert backwards so the original event indices stay stable, including gaps.
   for (let n=events.length-3; n>=0; n--) {
     const i=events[n]!, j=events[n+1]!, k=events[n+2]!;
-    const move=items[i]!, wait=items[j]!, next=items[k]!;
-    if (move.kind!=="move" || move.role || !move.transit || wait.kind!=="stay" ||
+    let move=items[i]!;
+    const wait=items[j]!, next=items[k]!;
+    if (move.kind!=="move" || move.role || wait.kind!=="stay" ||
         (next.kind==="move" && next.role) || Date.parse(move.end)>Date.parse(wait.start)) continue;
+    if (!move.transit?.legs.length) {
+      if ((move.mode!=="train" && move.mode!=="unknown") || options.excluded?.includes(jstClock(move.start))) continue;
+      const start=Date.parse(move.start), end=Date.parse(move.end);
+      if (items.some(g=>g.kind==="gap" && Date.parse(g.start)<end && Date.parse(g.end)>start)) continue;
+      const legs=inferArrival(move,wait,options);
+      if (!legs?.length || legs.length>20 || legs.some(l=>l.via.length>100)) continue;
+      move={...move,mode:"train",modeSource:"rail",transit:{legs,version:1,confidence:"inferred",basis:"geo-time",sources:[]}};
+    }
+    if (!move.transit) continue;
     const leg=move.transit.legs.at(-1);
     if (!leg || leg.overrunTo || leg.confidence==="unknown") continue;
-    const manual=Boolean(options.observedRail?.[new Date(move.start).toISOString()]) ||
-      move.transit.basis==="words";
+    const observed=options.observedRail?.[new Date(move.start).toISOString()] as DiaryMove["transit"];
+    const lastObserved=observed?.legs?.at?.(-1);
+    const manual=move.transit.basis==="words" || Boolean(lastObserved && lastObserved.line===leg.line &&
+      lastObserved.from===leg.from && lastObserved.to===leg.to && observed?.sources?.length);
     const turn=findTurnback(leg,wait,next,options.network,manual,options.geometries);
-    if (!turn) continue;
+    if (!turn || output.length>=500) continue;
     const legs=turn.extension ? [...move.transit.legs,turn.extension] : [...move.transit.legs];
     if (legs.length>20) continue;
     legs[legs.length-1]={...legs.at(-1)!,overrunTo:turn.back.from};

@@ -58,3 +58,17 @@ test("off-master inference requires forward projection, a close fix and manual e
     {anchors:{},network:short,geometries});
   expect(result[0]).toMatchObject({transit:{confidence:"inferred",legs:[incoming,{overrunTo:detect(stay)!.back.from}]}});
 });
+
+import { stageDiaryTransit } from "./stage-diary-transit";
+test("the complete staging path uses the injected network even without Markdown legs",()=>{
+  const day={date:"2035-02-01",markdown:"original",items:[{...move,start:time(5),transit:undefined},stay,next]};
+  const staged=stageDiaryTransit(day,{network,anchors:{}});
+  expect(staged.markdown).toBe(day.markdown);
+  expect(staged.items?.[2]).toMatchObject({role:"overrun-return"});
+  expect(stageDiaryTransit(staged,{network,anchors:{}})).toEqual(staged);
+  const observedRail={[time(5)]:{...move.transit,basis:"ledger",legs:[{...leg,via:[],to:"仮乙"}],
+    sources:[{kind:"ledger",at:time(5)}]}};
+  const estimated=stageDiaryTransit(day,{network:short,geometries,observedRail,anchors:{}});
+  expect(estimated.items?.[2]).toMatchObject({role:"overrun-return",transit:{legs:[{offMaster:{lineKey:"mock"}}]}});
+  expect(()=>stageDiaryTransit(estimated,{network:short,geometries:{},anchors:{}})).toThrow();
+});
