@@ -7804,6 +7804,10 @@ function VisitedMapSection({
           the other tab. */}
       {variant === "lines" && (
       <div className="xl:col-start-2 xl:row-start-1 xl:row-span-6">
+        {!!riddenQuery.data?.pending?.length && <section>
+          <h3>保留中の区間（駅の整備待ち）</h3>
+          {riddenQuery.data.pending.map((p,i)=><p key={i}>{p.date}　{p.line}　{p.from} → {p.to}</p>)}
+        </section>}
         <RiddenLinesBlock
           railView={railView}
           reviewRequest={reviewRequest}

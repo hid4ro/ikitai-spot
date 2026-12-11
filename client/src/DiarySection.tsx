@@ -103,6 +103,7 @@ export function DiarySection({ model, onOpenFirst }: { model: ReturnType<typeof 
     },
     async onSuccess(day) {
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["riddenLines"] }),
         queryClient.invalidateQueries({ queryKey: ["diaryDays"] }),
         queryClient.invalidateQueries({ queryKey: ["diary", day] }),
       ]);

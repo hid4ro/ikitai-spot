@@ -1803,6 +1803,7 @@ export const Actions = {
       "Lists the ridden-railway-line ledger (路線 the user rode and got a line-trivia delivery for), oldest first-ride date first. Shown alongside the 市区町村・路線 as its companion collection. Each row also carries its service-master linkage (serviceId, rideState, restored from/to stations) — stage 1, subtask 1420.",
     request: z.object({}),
     response: z.object({
+      pending: z.array(z.object({date:diaryDateSchema,line:z.string(),from:z.string(),to:z.string()})),
       lines: z.array(
         z.object({
           id: z.number(),
@@ -1848,6 +1849,8 @@ export const Actions = {
         sectionsByLine.set(section.riddenLineId, list);
       }
       return {
+        pending: ctx.viewer?.isOwner ? (await db.select().from(schema.pendingSections))
+          .map(({date,leg})=>({date,line:leg.line,from:leg.from,to:leg.to})) : [],
         lines: rows.map((r) => ({
           id: r.id,
           name: r.name,

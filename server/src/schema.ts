@@ -145,6 +145,7 @@ export const riddenLineSections = sqliteTable(
     id: integer("id").primaryKey({ autoIncrement: true }),
     riddenLineId: integer("ridden_line_id").notNull(),
     diaryDate: text("diary_date"),
+    diaryDates: text("diary_dates",{mode:"json"}).$type<string[]>(),
     fromStationId: text("from_station_id").notNull(),
     fromStationName: text("from_station_name"),
     toStationId: text("to_station_id").notNull(),

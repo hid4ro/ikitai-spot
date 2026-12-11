@@ -1,3 +1,4 @@
+import { ledgerChanges, type Ride, type Rules } from "./diary-ledger";
 import { eq } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import { haversineKm, type LngLat } from "../../client/src/line-geometry";
@@ -25,6 +26,7 @@ function endpoint(line: Line | undefined, name:string, point?:LngLat) {
 
 export async function resolveDay(db:DiaryDB,date:string,items:DiaryItem[],catalog=railCatalog) {
   const candidates=await db.select().from(schema.stationCandidates);
+  const rides:Ride[]=[];
   const pending:TransitLeg[]=[];
   const resolved = new Set<number>();
   const output=structuredClone(items);
@@ -66,6 +68,8 @@ export async function resolveDay(db:DiaryDB,date:string,items:DiaryItem[],catalo
         pending.push(leg);
         continue;
       }
+      rides.push({id:line.id,name:line.name,from:from.id,to:to.id,fromName:from.name,toName:to.name,
+        via:leg.via.flatMap(n=>line.stations.filter(s=>s.name===n).map(s=>s.id))});
       if (off) {
         leg.from=from.name;
         leg.to=to.name;
@@ -75,10 +79,10 @@ export async function resolveDay(db:DiaryDB,date:string,items:DiaryItem[],catalo
       }
     }
   }
-  return {items:output,pending,resolved};
+  return {items:output,pending,resolved,rides};
 }
 
-export async function syncRail(db:DiaryDB, incoming?:{date:string;items:DiaryItem[]},catalog=railCatalog) {
+export async function syncRail(db:DiaryDB, incoming?:{date:string;items:DiaryItem[]},catalog=railCatalog,rules?:Rules) {
   // Retry only dates with unresolved endpoints, including on the first import after an upgrade.
   const dates=await db.selectDistinct({date:schema.pendingSections.date}).from(schema.pendingSections);
   const days=new Map<string,DiaryItem[]>();
@@ -90,9 +94,11 @@ export async function syncRail(db:DiaryDB, incoming?:{date:string;items:DiaryIte
   }
   for (const [date,items] of days) {
     const result=await resolveDay(db,date,items,catalog);
+    const changes=await ledgerChanges(db,date,result.rides,rules);
     await db.batch([
       db.update(schema.diaryEntries).set({items:result.items}).where(eq(schema.diaryEntries.date,date)),
       db.delete(schema.pendingSections).where(eq(schema.pendingSections.date,date)),
+      ...changes,
       ...result.pending.map(leg=>db.insert(schema.pendingSections).values({date,leg})),
       ...Array.from(result.resolved,id=>db.update(schema.stationCandidates).set({resolved:true}).where(eq(schema.stationCandidates.id,id))),
     ]);

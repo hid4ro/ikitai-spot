@@ -1,0 +1,90 @@
+import { and, eq, isNotNull } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
+import {
+  resolveLoopSectionDirection, sectionsAreSameRide, serviceIsLoop, usableRiddenService,
+  validateSectionEndpoints, resolveRiddenService, SERVICE_MASTER_VERSION, SERVICE_MATCH_VERSION,
+  recordedSectionFitsService,
+} from "../../shared/service-master";
+import type { DiaryDB } from "./diary-rail";
+import { riddenLines as lines, riddenLineSections as sections } from "./schema";
+
+type Row=typeof lines.$inferSelect;
+type Section=typeof sections.$inferSelect;
+export type Ride={id:string;name:string;from:string;to:string;fromName:string;toName:string;via:string[]};
+type Direction="inner"|"outer"|null;
+type Pair={fromStationId:string;toStationId:string;direction:Direction};
+export type Rules={
+  canCreate:(ride:Ride)=>boolean;
+  linked:(row:Row,id:string)=>boolean;
+  validate:(ride:Ride)=>Pair|undefined;
+  same:(id:string,a:Pair,b:Pair)=>boolean;
+  fits:(id:string,s:Pair & {recordedServiceId:string|null})=>boolean;
+};
+const rules:Rules={
+  canCreate:r=>r.name.length<=100 && resolveRiddenService({name:r.name}).service?.id===r.id,
+  linked:(row,id)=>usableRiddenService(row)?.id===id,
+  validate:r=>{
+    const loop=serviceIsLoop(r.id);
+    const direction=loop ? resolveLoopSectionDirection(r.id,r.from,r.via[0] ?? r.to) : null;
+    if (validateSectionEndpoints(r.id,r.from,r.to,direction)) return;
+    const flip=!loop && r.from>r.to;
+    return {fromStationId:flip?r.to:r.from,toStationId:flip?r.from:r.to,direction};
+  },
+  same:sectionsAreSameRide,
+  fits:recordedSectionFitsService,
+};
+
+// Keep an existing section id across retries, and release it only after its last diary source goes away.
+export async function ledgerChanges(db:DiaryDB,date:string,rides:Ride[],policy=rules) {
+  const rows=await db.select().from(lines);
+  const saved=await db.select().from(sections);
+  const changes:BatchItem<"sqlite">[]=[];
+  const keep=new Set<number>();
+  const added=new Map<number,Pair[]>();
+  const sources=(s:Section)=>s.diaryDates ?? (s.diaryDate ? [s.diaryDate] : []);
+  for(const ride of rides) {
+    const pair=policy.validate(ride);
+    if(!pair) continue;
+    let row=rows.find(r=>policy.linked(r,ride.id));
+    if(!row && !rows.some(r=>r.name===ride.name) && policy.canCreate(ride)) {
+      [row]=await db.insert(lines).values({name:ride.name,firstRiddenOn:date,serviceId:ride.id,
+        serviceLinkSource:"auto",serviceMatchVersion:SERVICE_MATCH_VERSION,masterVersion:SERVICE_MASTER_VERSION})
+        .onConflictDoNothing().returning();
+      if(row) rows.push(row);
+    }
+    if(!row || row.rideState==="full") continue;
+    const riddenLineId=row.id;
+    if(row.fromStationId && row.toStationId) {
+      const primary={fromStationId:row.fromStationId,toStationId:row.toStationId,direction:null,recordedServiceId:row.recordedServiceId};
+      if(policy.fits(ride.id,primary) && policy.same(ride.id,primary,pair)) continue;
+    }
+    const existing=saved.find(s=>s.riddenLineId===riddenLineId && policy.same(ride.id,
+      {...s,direction:s.direction as Direction},pair));
+    if(existing) {
+      if(keep.has(existing.id)) continue;
+      keep.add(existing.id);
+      if(existing.diaryDate && !sources(existing).includes(date)) {
+        changes.push(db.update(sections).set({diaryDates:[...sources(existing),date]}).where(eq(sections.id,existing.id)));
+      }
+    } else {
+      const pairs=added.get(riddenLineId) ?? [];
+      if(pairs.some(p=>policy.same(ride.id,p,pair))) continue;
+      added.set(riddenLineId,[...pairs,pair]);
+      const flip=pair.fromStationId!==ride.from;
+      changes.push(db.insert(sections).values({...pair,riddenLineId,diaryDate:date,diaryDates:[date],
+        recordedServiceId:ride.id,fromStationName:flip?ride.toName:ride.fromName,toStationName:flip?ride.fromName:ride.toName})
+        .onConflictDoNothing());
+    }
+    if(row.rideState==="unknown") {
+      changes.push(db.update(lines).set({rideState:"partial"}).where(and(eq(lines.id,riddenLineId),eq(lines.rideState,"unknown"))));
+    }
+  }
+  for(const section of saved) {
+    if(!section.diaryDate || !sources(section).includes(date) || keep.has(section.id)) continue;
+    const remaining=sources(section).filter(d=>d!==date);
+    const where=and(eq(sections.id,section.id),isNotNull(sections.diaryDate));
+    changes.push(remaining.length ? db.update(sections).set({diaryDate:remaining[0],diaryDates:remaining}).where(where)
+      : db.delete(sections).where(where));
+  }
+  return changes;
+}

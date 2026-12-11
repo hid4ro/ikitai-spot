@@ -1,5 +1,7 @@
 ALTER TABLE ridden_line_sections ADD COLUMN diary_date text;
 --> statement-breakpoint
+ALTER TABLE ridden_line_sections ADD COLUMN diary_dates text;
+--> statement-breakpoint
 CREATE TABLE diary_station_candidates (
   id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
   date text NOT NULL, line text NOT NULL, line_key text NOT NULL,

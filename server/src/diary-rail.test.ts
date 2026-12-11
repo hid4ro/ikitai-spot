@@ -35,11 +35,46 @@ test("one station for both directions, retries resolve the saved day",async()=>{
     for(let i=0;i<2;i++) await syncRail(db,{date,items},[{...line,stations:stations.slice(0,2)}]);
     expect(await db.select().from(schema.stationCandidates)).toHaveLength(1);
     expect(await db.select().from(schema.pendingSections)).toHaveLength(2);
-    await syncRail(db,undefined,[line]);
+    await syncRail(db,undefined,[line],rules);
+    expect(await db.select().from(schema.riddenLineSections)).toHaveLength(1);
     expect(await db.select().from(schema.pendingSections)).toHaveLength(0);
     expect((await db.select().from(schema.stationCandidates))[0]?.resolved).toBe(true);
     const [day]=await db.select().from(schema.diaryEntries);
     expect(JSON.stringify(day?.items)).not.toContain("offMaster");
     expect(day?.markdown).toBe("original");
+  } finally {client.close();}
+});
+
+import type { Rules } from "./diary-ledger";
+const rules:Rules={
+  canCreate:()=>true,linked:(row,id)=>row.serviceId===id,
+  validate:r=>({fromStationId:r.from,toStationId:r.to,direction:null}),
+  same:(_,a,b)=>[a.fromStationId,a.toStationId].sort().join() === [b.fromStationId,b.toStationId].sort().join(),
+  fits:()=>true,
+};
+
+test("full rows and manual sections are preserved, identical diary dates reuse their section",async()=>{
+  const {client,db}=await database();
+  try {
+    const items=[ride({...outbound,offMaster:undefined})];
+    const save=(day=date,data=items)=>syncRail(db,{date:day,items:data},[line],rules);
+    const sections=()=>db.select().from(schema.riddenLineSections);
+    await db.insert(schema.riddenLines).values({name:line.name,serviceId:line.id,firstRiddenOn:date,rideState:"full"});
+    await save();
+    expect(await sections()).toHaveLength(0);
+    await db.update(schema.riddenLines).set({rideState:"unknown"});
+    await db.insert(schema.riddenLineSections).values({riddenLineId:1,fromStationId:"1",toStationId:"2"});
+    const [manual]=await sections();
+    await save();
+    const saved=await sections();
+    expect(saved).toHaveLength(2);
+    expect((await db.select().from(schema.riddenLines))[0]?.rideState).toBe("partial");
+    await save();
+    expect(await sections()).toEqual(saved);
+    await save("2035-02-02");
+    await save(date,[]);
+    expect((await sections())[1]?.diaryDate).toBe("2035-02-02");
+    await save("2035-02-02",[]);
+    expect(await sections()).toEqual([manual!]);
   } finally {client.close();}
 });
