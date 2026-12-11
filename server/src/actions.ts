@@ -2439,6 +2439,12 @@ export const Actions = {
         } else if ((await markPartial()).length > 0) {
           ctx.invalidateQueries();
         }
+        // An explicit add takes ownership even when the diary already covered this ride.
+        if (section.diaryDate) {
+          await db.update(schema.riddenLineSections).set({diaryDate:null,diaryDates:null})
+            .where(eq(schema.riddenLineSections.id,section.id));
+          ctx.invalidateQueries();
+        }
         return { created: false, id: section.id };
       };
       const match = await findSameRide();

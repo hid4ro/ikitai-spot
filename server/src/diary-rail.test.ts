@@ -32,7 +32,7 @@ test("one station for both directions, retries resolve the saved day",async()=>{
   try {
     const items=[ride(outbound),ride(back)];
     await db.insert(schema.diaryEntries).values({date,items,markdown:"original"});
-    for(let i=0;i<2;i++) await syncRail(db,{date,items},[{...line,stations:stations.slice(0,2)}]);
+    await Promise.all([0,1].map(()=>syncRail(db,{date,items},[{...line,stations:stations.slice(0,2)}])));
     expect(await db.select().from(schema.stationCandidates)).toHaveLength(1);
     expect(await db.select().from(schema.pendingSections)).toHaveLength(2);
     await syncRail(db,undefined,[line],rules);
@@ -76,5 +76,17 @@ test("full rows and manual sections are preserved, identical diary dates reuse t
     expect((await sections())[1]?.diaryDate).toBe("2035-02-02");
     await save("2035-02-02",[]);
     expect(await sections()).toEqual([manual!]);
+  } finally {client.close();}
+});
+
+test("concurrent retries retain one ledger section and skip unknown confidence",async()=>{
+  const {client,db}=await database();
+  try {
+    const items=[ride({...back,offMaster:undefined})];
+    await Promise.all([0,1].map(()=>syncRail(db,{date,items},[line],rules)));
+    expect(await db.select().from(schema.riddenLines)).toHaveLength(1);
+    expect(await db.select().from(schema.riddenLineSections)).toHaveLength(1);
+    await syncRail(db,{date,items:[ride({...back,confidence:"unknown"})]},[line],rules);
+    expect(await db.select().from(schema.riddenLineSections)).toHaveLength(0);
   } finally {client.close();}
 });
