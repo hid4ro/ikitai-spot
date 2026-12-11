@@ -78,3 +78,41 @@ def test_walk_survives_one_600m_jump():
     assert round(motion.speed, 1) == 4.8
     assert round(motion.p90, 1) == 36.0
     assert classify(points, "", "") == ("walk", "speed", None)
+
+
+def test_vehicle_detours_use_only_snap_and_road_share(tmp_path):
+    import numpy as np
+    from diary_routes import accepted, road_route
+
+    # A two-edge detour about 1.5 times the direct distance.
+    np.savez(tmp_path / "10_10.npz", uv=[[1, 2], [2, 3]],
+             coords=[[1, 1, 1.00224, 1.002], [1.00224, 1.002, 1, 1.004]],
+             length=[334, 334], w=[[1] * 4] * 2, oneway=[0, 0])
+    points = [(0, 1, 1, 5), (90, 1, 1.004, 5)]
+    for mode in ("car", "motor"):
+        route = road_route(points, [], tmp_path, mode)
+        assert route["basis"]["road"] == 1
+        assert accepted(route, points, mode, [])
+        assert accepted(route, points, mode, [[1, 1], [1.02, 1]])
+        assert accepted(route, [(*p[:3], 150) for p in points], mode, [])
+        assert not accepted({**route, "offsets": [46, 46]}, points, mode, [])
+        assert not accepted({**route, "basis": {"road": 1, "gap": 1}}, points, mode, [])
+        for slow in ("foot", "cycle"):
+            assert not accepted(route, points, slow, [])
+
+
+def test_rejections_are_counted_by_diary_mode(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from diary_routes import enrich
+    item = dict(kind="move", start="2035-02-01T01:00:00Z", end="2035-02-01T01:06:00Z",
+                path=[[1, 1], [1.004, 1]])
+    modes = ["walk", "cycle", "road", "bike", "bike", "unknown"]
+    day = dict(date="2035-02-01", items=[dict(item, mode=mode) for mode in modes])
+    monkeypatch.setattr("diary_routes.subprocess.run", lambda *a, **kw: SimpleNamespace(stdout=json.dumps(day)))
+    monkeypatch.setattr("diary_routes.road_route", lambda *a: {})
+    monkeypatch.setattr("diary_routes.accepted", lambda *a: False)
+    stats = {"rejected": 0}
+    enrich(day, tmp_path, tmp_path, stats=stats)
+    assert stats["rejected"] == 5
+    assert stats["rejected_by_mode"] == {"walk": 1, "cycle": 1, "road": 1, "bike": 2}

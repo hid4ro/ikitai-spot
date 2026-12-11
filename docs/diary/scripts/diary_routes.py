@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
+ROAD_MODES = {"walk": "foot", "cycle": "cycle", "road": "car", "bike": "motor"}
 RAIL_STAGE = HERE.parents[2] / "scripts" / "stage-diary-transit.ts"
 
 
@@ -53,7 +54,7 @@ def enrich(day, evidence_dir, tiles, tracks=None, *, markdown_only=False, stats=
     gaps = [(epoch(item["start"]), epoch(item["end"]))
             for item in day.get("items", []) if item["kind"] == "gap"]
     for index, item in enumerate(day.get("items", [])):
-        if item["kind"] != "move" or item["mode"] not in ("bike", "walk", "road", "cycle"):
+        if item["kind"] != "move" or item["mode"] not in ROAD_MODES:
             continue
         if item.get("transit", {}).get("legs"):
             # The rail evidence covers part of a mixed move, while its raw
@@ -68,7 +69,7 @@ def enrich(day, evidence_dir, tiles, tracks=None, *, markdown_only=False, stats=
         if len(points) < 2:
             continue
         try:
-            mode = {"cycle": "cycle", "bike": "motor", "road": "car", "walk": "foot"}[item["mode"]]
+            mode = ROAD_MODES[item["mode"]]
             # Known car endpoints support an estimated route even with no
             # intermediate fixes. Road and bike fix sequences retain gaps.
             covered_gaps = [] if mode in ("car", "foot", "cycle") and len(points) == 2 else gaps
@@ -77,6 +78,8 @@ def enrich(day, evidence_dir, tiles, tracks=None, *, markdown_only=False, stats=
                 item["roadRoute"] = {"geometry": result["geometry"], "basis": result["basis"]}
             elif stats is not None:
                 stats["rejected"] += 1
+                counts = stats.setdefault("rejected_by_mode", dict.fromkeys(ROAD_MODES, 0))
+                counts[item["mode"]] += 1
         except Exception:
             print(f"道路経路の推測をスキップしました（区間 {index + 1}）", file=sys.stderr)
     return day
@@ -138,9 +141,14 @@ def accepted(result, points, mode, path):
     params = MODES[mode]
     basis = result["basis"]
     offsets = result.get("offsets", [])
-    if not offsets or median(offsets) > params["snap"] or all((p[3] or 0) >= 150 for p in points):
+    if not offsets or median(offsets) > params["snap"]:
         return False
     if not basis["road"] or basis["road"] < .6 * (basis["road"] + basis["gap"]):
+        return False
+
+    if mode in ("car", "motor"):
+        return True
+    if all((p[3] or 0) >= 150 for p in points):
         return False
 
     def length(coords):
@@ -178,7 +186,7 @@ def main():
                     coverage=None, digest=None, firsts=[], items=[]) if args.markdown_only else json.loads(source.read_text()))
         fix_file = args.tracks / (date + ".json") if args.tracks else None
         tracks = json.loads(fix_file.read_text()) if fix_file and fix_file.is_file() else None
-        stats = {"rejected": 0}
+        stats = {"rejected": 0, "rejected_by_mode": dict.fromkeys(ROAD_MODES, 0)}
         staged = enrich(day, args.evidence, args.tiles, tracks, markdown_only=args.markdown_only, stats=stats)
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.destination, delete=False) as output:
             temporary = Path(output.name)
@@ -190,7 +198,8 @@ def main():
         moves = [item for item in staged.get("items", []) if item["kind"] == "move"]
         print(date, len(moves), sum(bool(item.get("transit", {}).get("legs")) for item in moves),
               sum(item.get("role") == "overrun-return" for item in moves),
-              sum(bool(item.get("roadRoute", {}).get("geometry")) for item in moves), stats["rejected"])
+              sum(bool(item.get("roadRoute", {}).get("geometry")) for item in moves), stats["rejected"],
+              *(f"{mode}={count}" for mode, count in stats["rejected_by_mode"].items()))
 
 
 if __name__ == "__main__":
