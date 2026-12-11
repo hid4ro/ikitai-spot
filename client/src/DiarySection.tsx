@@ -55,6 +55,7 @@ export function DiaryIcon({ mode }: { mode: DiaryMode | "book" }) {
     train: "M6 3h12a1 1 0 0 1 1 1v12H5V4a1 1 0 0 1 1-1ZM5 10h14M8 16l-3 4m11-4 3 4M8 13h.1m7.9 0h.1",
     walk: "M12 8l-3 3-3 1m6-4 3 4h3m-6-4-1 7 4 6m-4-6-4 6M15 4a1 1 0 1 0-2 0 1 1 0 1 0 2 0",
     road: "m3 11 2-5h14l2 5v6H3Zm0 0h18M5 17v2m14-2v2M7 14h.1m9.9 0h.1",
+    cycle: "M2 17a4 4 0 1 0 8 0 4 4 0 1 0-8 0Zm12 0a4 4 0 1 0 8 0 4 4 0 1 0-8 0ZM6 17l4-8h6l-4 8H6Zm6 0L8 6H6m12 11L15 5h3",
     bike: "M2 17a3 3 0 1 0 6 0 3 3 0 1 0-6 0Zm14 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0ZM5 17l4-5h5l5 5-3-9h-3m-4 4-2-2H5",
     book: "M12 5v16m0-16C9 3 5 3 3 4v15c3-1 6-1 9 2 3-3 6-3 9-2V4c-2-1-6-1-9 1Z",
     unknown: "M12 12h.1",
