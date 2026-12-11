@@ -164,7 +164,7 @@ def classify(fixes, from_addr, to_addr, railways=None, ride_hint=None, dt01_conn
     if rail:
         return "train", "rail", rail[1]
     source = "speed-short" if motion.short else "speed"
-    if 12 <= motion.speed <= 110 or motion.p90 > 35:
+    if 12 <= motion.speed <= 110 or (motion.speed > 7 and motion.p90 > 35):
         dt01 = dt01_connected(start, end) if dt01_connected else None
         if dt01 is True:
             return "bike", "intercom", None

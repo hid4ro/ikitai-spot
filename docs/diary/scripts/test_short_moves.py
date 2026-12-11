@@ -70,3 +70,11 @@ def test_low_precision_falls_back_without_changing_path(tmp_path, monkeypatch):
     stats = {"rejected": 0}
     assert enrich(day, tmp_path, tmp_path, tracks, stats=stats) == day
     assert stats["rejected"] == 1
+
+
+def test_walk_survives_one_600m_jump():
+    points = fixes([0, 80, 160, 760, 840, 920])
+    motion = measure(points)
+    assert round(motion.speed, 1) == 4.8
+    assert round(motion.p90, 1) == 36.0
+    assert classify(points, "", "") == ("walk", "speed", None)
