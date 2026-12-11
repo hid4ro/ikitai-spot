@@ -1,3 +1,4 @@
+import { RIDDEN_LINE_GEOMETRIES } from "../client/src/assets/visited-lines";
 import { z } from "zod";
 import { DIARY_RAIL_SERVICES, diaryRailStations } from "./diary-rail-master";
 
@@ -12,6 +13,10 @@ export type DiaryMode = typeof diaryModes[number];
 
 const confidence = z.enum(["confirmed", "inferred", "unknown"]);
 const transitLeg = z.object({
+  offMaster: z.object({
+    lineKey: text.min(1), fromPoint: z.tuple([longitude,latitude]),
+    toPoint: z.tuple([longitude,latitude]), stationName: text.min(1).optional(),
+  }).optional(),
   overrunTo: text.min(1).optional(),
   line: text.min(1),
   lineId: text.min(1).optional(),
@@ -53,7 +58,8 @@ export const diaryTransitSchema = z.object({
   const confidenceOrder = ["unknown", "inferred", "confirmed"] as const;
   if (route.legs.length === 0) return route.confidence === "unknown" && route.basis === "none";
   const lowest = Math.min(...route.legs.map((leg) => confidenceOrder.indexOf(leg.confidence)));
-  return route.confidence === confidenceOrder[lowest] && route.legs.every((leg) => diaryTransitService(leg));
+  return route.confidence === confidenceOrder[lowest] && route.legs.every((leg) => leg.offMaster
+    ? Object.hasOwn(RIDDEN_LINE_GEOMETRIES,leg.offMaster.lineKey) : diaryTransitService(leg));
 }, { message: "日記の路線・駅と確からしさを確認してください" });
 
 const roadRoute = z.object({

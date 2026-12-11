@@ -21,7 +21,7 @@ export function stageDiaryTransit(input: unknown, options: StageOptions) {
   const candidates=new Map(trial.results.filter(row=>row.selected).map(row=>[row.id,row]));
   const gaps=day.items?.filter(item=>item.kind==="gap")??[];
   const items=day.items?.map(item=>{
-    if (item.kind!=="move" || item.transit) return item;
+    if (item.kind!=="move" || item.transit?.legs.length) return item;
     const clock=jstClock(item.start);
     // A separately corroborated rail segment can survive a recording gap.
     // Keep both the original recorded path and the separate gap item.
@@ -58,7 +58,7 @@ export function stageDiaryTransit(input: unknown, options: StageOptions) {
   return saveDiarySchema.parse({...staged, items:staged.items && addReturns(staged.items,options)});
 }
 
-export function addReturns(items: DiaryItem[], options: RunOptions): DiaryItem[] {
+export function addReturns(items: DiaryItem[], options: StageOptions): DiaryItem[] {
   const output = [...items];
   const events = items.flatMap((item,i)=>item.kind==="gap" ? [] : [i]);
   // Insert backwards so the original event indices stay stable, including gaps.
@@ -69,10 +69,14 @@ export function addReturns(items: DiaryItem[], options: RunOptions): DiaryItem[]
         (next.kind==="move" && next.role) || Date.parse(move.end)>Date.parse(wait.start)) continue;
     const leg=move.transit.legs.at(-1);
     if (!leg || leg.overrunTo || leg.confidence==="unknown") continue;
-    const turn=findTurnback(leg,wait,next,options.network);
+    const manual=Boolean(options.observedRail?.[new Date(move.start).toISOString()]) ||
+      move.transit.basis==="words";
+    const turn=findTurnback(leg,wait,next,options.network,manual,options.geometries);
     if (!turn) continue;
-    output[i]={...move,transit:{...move.transit,legs:[...move.transit.legs.slice(0,-1),
-      {...leg,overrunTo:turn.back.from}]}};
+    const legs=turn.extension ? [...move.transit.legs,turn.extension] : [...move.transit.legs];
+    if (legs.length>20) continue;
+    legs[legs.length-1]={...legs.at(-1)!,overrunTo:turn.back.from};
+    output[i]={...move,transit:{...move.transit,legs,confidence:turn.extension ? "inferred" : move.transit.confidence}};
     const back: DiaryMove={ kind:"move", role:"overrun-return", mode:"train", modeSource:"rail",
       start:wait.end, end:next.start, path:[turn.x,turn.y], distanceKm:turn.km,
       transit:{version:1, confidence:"inferred",basis:"geo-time",sources:[],legs:[turn.back]} };

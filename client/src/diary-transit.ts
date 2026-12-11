@@ -1,3 +1,4 @@
+import { projectSection } from "../../shared/rail-projection";
 import { diaryTransitService, type TransitLeg } from "../../shared/diary";
 import { serviceIsLoop } from "../../shared/service-master";
 import { diaryRailStations } from "../../shared/diary-rail-master";
@@ -21,12 +22,18 @@ function drawnLength(lines: LngLat[][]) {
 
 export function diaryTransitLineColor(leg: TransitLeg) {
   const service = diaryTransitService(leg);
-  const key = service?.paintColorKey ?? service?.segments[0]?.formalLineKey;
+  const key = leg.offMaster?.lineKey ?? service?.paintColorKey ?? service?.segments[0]?.formalLineKey;
   return key ? RIDDEN_LINE_GEOMETRIES[key]?.color : undefined;
 }
 
 export function diaryTransitGeometry(leg: TransitLeg) {
   if (leg.confidence === "unknown") return;
+  if (leg.offMaster) {
+    const {lineKey,fromPoint,toPoint}=leg.offMaster;
+    const section=projectSection(lineKey,fromPoint,toPoint);
+    if (!section) return;
+    return {serviceId:leg.lineId ?? lineKey,lines:section.lines,points:[section.fromPoint,section.toPoint]};
+  }
   const service = diaryTransitService(leg);
   if (!service) return;
   const ordered = diaryRailStations(service.id);

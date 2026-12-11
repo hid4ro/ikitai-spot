@@ -1,3 +1,6 @@
+import type { DiaryItem, TransitLeg } from "../shared/diary";
+import { projectSection } from "../shared/rail-projection";
+import type { LineGeometryMap } from "../client/src/line-geometry";
 import { serviceIsLoop } from "../shared/service-master";
 import { DIARY_RAIL_SERVICES, diaryRailStations } from "../shared/diary-rail-master";
 import { diaryTransitGeometry } from "../client/src/diary-transit";
@@ -13,7 +16,7 @@ const reference = ({kind,at,ref}:ContextEvidence)=>({kind,at,ref});
 export type Anchor = { point: LngLat; source: string; uncertaintyM?: number; precision?: "fix" | "address" | "facility" | "locality" };
 type AddressAnchor = Anchor & { address: string; precision: "fix" | "address" | "facility" | "locality" };
 export type RunOptions = { anchors: Record<string, Anchor>; excluded?: string[]; addresses?: AddressAnchor[];
-  network?: RailNetwork; context?: ContextEvidence[] };
+  geometries?: LineGeometryMap; network?: RailNetwork; context?: ContextEvidence[] };
 
 const precision = { fix: 0, address: 1, facility: 2, locality: 3 };
 function normalizeAddress(text: string) {
@@ -270,7 +273,7 @@ if(import.meta.main){
   console.log(JSON.stringify(runTrial(await Bun.file(markdown).text(),await Bun.file(options).json()),null,2));
 }
 
-import type { DiaryItem, TransitLeg } from "../shared/diary";
+
 
 function startPoint(item: DiaryItem | undefined): LngLat | undefined {
   if (item?.kind === "move") return item.path[0];
@@ -278,7 +281,8 @@ function startPoint(item: DiaryItem | undefined): LngLat | undefined {
 }
 
 export function findTurnback(leg: TransitLeg, wait: DiaryItem, next: DiaryItem,
-  network: RailNetwork = defaultRailNetwork) {
+  network: RailNetwork = defaultRailNetwork, manual=false, assets?: LineGeometryMap):
+  {x:LngLat; y:LngLat; km:number; back:TransitLeg; extension?: TransitLeg} | undefined {
   const x = startPoint(wait), y = startPoint(next);
   if (wait.kind !== "stay" || !x || !y || Date.parse(wait.end)-Date.parse(wait.start)>45*60000) return;
   const minutes = (Date.parse(next.start)-Date.parse(wait.end))/60000;
@@ -289,12 +293,37 @@ export function findTurnback(leg: TransitLeg, wait: DiaryItem, next: DiaryItem,
   const names = [leg.from, ...leg.via, leg.to];
   const points = names.map(name => stations.find(s => s.name===name)).map((s): LngLat | undefined => s && [s.lng,s.lat]);
   const end = points.at(-1);
-  if (!end || haversineKm(x,end)>0.3) return;
+  if (!end) return;
+  if (haversineKm(x,end)>0.3) {
+    const prior = points.at(-2);
+    if (!manual || !prior || haversineKm(y,end)>0.3 || haversineKm(x,end)<0.5) return;
+    const keySet = new Set(service.segments.map(s=>s.formalLineKey));
+    for (const lineKey of keySet) {
+      const tail = projectSection(lineKey,end,x,assets);
+      if (!tail || tail.km<0.3 || tail.km>8 || !plausible(tail.km)) continue;
+      // The shortest approach must pass through Y, not reverse before it.
+      const approach = projectSection(lineKey,prior,end,assets);
+      const whole = projectSection(lineKey,prior,x,assets);
+      if (!approach || !whole || Math.abs(whole.km-approach.km-tail.km)>0.01) continue;
+      const stationName = [wait.place,wait.address].map(t=>t.normalize("NFKC").match(/([^\s、/()駅]+)駅/u)?.[1]).find(Boolean);
+      const nearby = stations.filter(s=>haversineKm(x,[s.lng,s.lat])<=0.3);
+      const known = resolveHomonymousStations(nearby,s=>s.name===stationName);
+      const match = known.length===1 ? known[0] : known.find(s=>s.name===stationName);
+      const name = match?.name ?? stationName ?? (leg.to.slice(0,170)+" の先（約 "+tail.km.toFixed(1)+"km）");
+      const {fromPoint,toPoint}=tail;
+      const base = {line:leg.line,lineId:service.id,via:[],confidence:"inferred" as const};
+      return {x,y,km:tail.km,
+        extension:{...base,from:leg.to,to:name,offMaster:match ? undefined : {lineKey,fromPoint,toPoint,stationName}},
+        back:{...base,from:name,to:leg.to,offMaster:match ? undefined : {lineKey,fromPoint:toPoint,toPoint:fromPoint,stationName}}};
+    }
+    return;
+  }
   let km = 0;
   for (let i=points.length-2; i>=0; --i) {
     const point = points[i];
     if (!point) return;
-    km += haversineKm(point,points[i+1]!);
+    const segment = service.segments.map(s=>projectSection(s.formalLineKey,point,points[i+1]!,assets)).find(Boolean);
+    km += segment?.km ?? haversineKm(point,points[i+1]!);
     if (haversineKm(y,point)<=0.3 && haversineKm(point,end)>=0.5 && plausible(km)) {
       return { x, y, km, back: { line:leg.line, lineId:service.id, from:leg.to, to:names[i]!,
         via:names.slice(i+1,-1).reverse(), confidence:"inferred" as const } };

@@ -108,6 +108,11 @@ export function diaryFeatures(items: readonly DiaryItem[]) {
           reach(index, "train", point, confidence);
         };
         const geometry = diaryTransitGeometry(leg);
+        if (!geometry && leg.offMaster) {
+          last=undefined;
+          drewRoute=true;
+          continue;
+        }
         if (!geometry) {
           const service = diaryTransitService(leg);
           const stations = service ? diaryRailStations(service.id) : [];

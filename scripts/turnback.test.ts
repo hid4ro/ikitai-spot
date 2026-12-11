@@ -39,3 +39,22 @@ test("stage once and preserve the original observations",()=>{
   expect(turnbackLabel(result,0)).toContain("仮乙 で降りるつもりが 仮丙");
   expect(turnbackLabel(result,1)).toContain("待ち 12 分");
 });
+
+import type { LineGeometryMap } from "../client/src/line-geometry";
+const geometries:LineGeometryMap={mock:{name:"試験線α",operator:"仮",color:"#aaa",
+  geometry:{type:"MultiLineString",coordinates:[[[1,1],[1.04,1]]]}}};
+const pair=network[0]!.stations.slice(0,2);
+const short=[{...network[0]!,stations:pair,service:{...network[0]!.service,segments:[
+  {formalLineName:"試験線α",formalLineKey:"mock",from:pair[0]!,to:pair[1]!}]}}];
+test("off-master inference requires forward projection, a close fix and manual evidence",()=>{
+  const incoming={...leg,via:[],to:"仮乙"};
+  const detect=(at:DiaryStay,manual=true)=>findTurnback(incoming,at,next,short,manual,geometries);
+  expect(detect({...stay,place:"仮丁駅前"})?.back.offMaster?.stationName).toBe("仮丁");
+  expect(detect(stay)?.back.from).toContain("1.5km");
+  expect(detect({...stay,lat:1.006})).toBeUndefined();
+  expect(detect({...stay,lng:1.001})).toBeUndefined();
+  expect(detect(stay,false)).toBeUndefined();
+  const result=addReturns([{...move,transit:{...move.transit!,legs:[incoming]}},stay,next],
+    {anchors:{},network:short,geometries});
+  expect(result[0]).toMatchObject({transit:{confidence:"inferred",legs:[incoming,{overrunTo:detect(stay)!.back.from}]}});
+});
