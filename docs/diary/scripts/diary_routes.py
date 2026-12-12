@@ -124,6 +124,10 @@ def road_route(points, gaps, tiles, mode):
             raw_distance = hav(chain[i][1:3], chain[j][1:3])
             routed_distance = sum(hav(a, b) for a, b in zip(segment["coords"], segment["coords"][1:]))
             if segment["kind"] == "road" and (raw_distance < SHORT or routed_distance <= raw_distance * MODES[mode]["ratio"]):
+                if mode == "cycle":
+                    basis.setdefault("cycleAccess", "cycle-column")
+                    if segment.get("cycle_fallback"):
+                        basis["cycleAccess"] = "vehicle-fallback"
                 basis["road"] += 1
                 geometry.append({"kind": "road", "coords": [[lng, lat] for lat, lng in segment["coords"]]})
             else:

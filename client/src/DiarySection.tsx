@@ -219,6 +219,8 @@ export function DiarySection({ model, onOpenFirst }: { model: ReturnType<typeof 
                       </span>
                       <span>{durationLabel(itemMinutes(item))}　約{item.distanceKm.toFixed(1)} km{item.lineName && !item.transit?.legs.length && "　" + item.lineName}</span>
                     </button>
+                    {item.mode === "cycle" && item.roadRoute?.basis.cycleAccess === "vehicle-fallback" &&
+                      <span className="diary-transit">旧地図の車両用データで推定（自転車の通行可否は未確認）</span>}
                     {item.transit?.legs.length ? (
                       <div className="diary-transit">
                         {turnbackLabel(items,index)}

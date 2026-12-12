@@ -51,6 +51,7 @@ def test_cycle_estimate_and_old_permissions(tmp_path):
         route = road_route(points, [], tmp_path, "cycle")
         assert accepted(route, points, "cycle", [])
         assert route["basis"]["estimate"] == "endpoints"
+        assert route["basis"]["cycleAccess"] == ("vehicle-fallback" if len(weights) < 4 else "cycle-column")
         assert not accepted(route, points, "foot", [])
 
 
@@ -134,3 +135,18 @@ def test_three_short_matches_and_two_long_gaps_count_as_sixty_percent():
     result["geometry"][2]["kind"] = "gap"
     result["basis"] = {"road": 2, "gap": 3}
     assert not accepted(result, points, "foot", path)
+
+
+def test_cycle_fallback_follows_traversed_edges_only(tmp_path):
+    import numpy as np
+    from diary_routes import road_route
+
+    # Only the middle edge was padded from an older tile.
+    np.savez(tmp_path / "10_10.npz", uv=[[1, 2], [2, 3], [3, 4]],
+             coords=[[1, 1+i*.003, 1, 1+(i+1)*.003] for i in range(3)],
+             length=[334]*3, w=[[1]*4]*3, oneway=[0]*3, cycle_fallback=[False, True, False])
+    start = (0, 1, 1.0005, 5)
+    across = road_route([start, (300, 1, 1.0085, 5)], [], tmp_path, "cycle")
+    local = road_route([start, (75, 1, 1.0025, 5)], [], tmp_path, "cycle")
+    assert across["basis"]["cycleAccess"] == "vehicle-fallback"
+    assert local["basis"]["cycleAccess"] == "cycle-column"

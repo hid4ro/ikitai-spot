@@ -86,10 +86,15 @@ def main(pbf, out):
         length = np.array([r[6] for r in rows], dtype=np.float32)
         w = np.array([r[7:11] for r in rows], dtype=np.float32)
         oneway = np.array([r[11] for r in rows], dtype=np.int8)
+        cycle_fallback = np.zeros(len(rows), dtype=bool)
         if os.path.exists(path):
             # 地方の境目のマスは2つの地方のファイルに入る。前の地方の分に足し、同じ辺は1つにする。
             with np.load(path) as old:
                 weights = old["w"]
+                # Retain per-edge provenance when padding older regional extracts.
+                old_fallback = old["cycle_fallback"] if "cycle_fallback" in old else np.full(
+                    len(weights), weights.shape[1] < 4, dtype=bool)
+                cycle_fallback = np.concatenate([cycle_fallback, old_fallback])
                 if weights.shape[1] == 2:
                     weights = np.column_stack([weights, weights[:, 0]])
                 if weights.shape[1] == 3:
@@ -103,7 +108,8 @@ def main(pbf, out):
         _, keep = np.unique(uv, axis=0, return_index=True)
         keep.sort()
         uv, coords, length, w, oneway = uv[keep], coords[keep], length[keep], w[keep], oneway[keep]
-        np.savez_compressed(path, uv=uv, coords=coords, length=length, w=w, oneway=oneway)
+        np.savez_compressed(path, uv=uv, coords=coords, length=length, w=w, oneway=oneway,
+                            cycle_fallback=cycle_fallback[keep])
         total += len(rows)
     print(f"tiles={len(h.edges)} edges={total}")
 

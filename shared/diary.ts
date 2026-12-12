@@ -69,7 +69,9 @@ const roadRoute = z.object({
     kind: z.enum(["road", "gap"]),
     coords: z.array(z.tuple([longitude, latitude])).min(2),
   })),
-  basis: z.object({ estimate: z.literal("endpoints").optional(), road: z.number().int().nonnegative(), gap: z.number().int().nonnegative(),
+  basis: z.object({
+    cycleAccess: z.enum(["vehicle-fallback", "cycle-column"]).optional(),
+    estimate: z.literal("endpoints").optional(), road: z.number().int().nonnegative(), gap: z.number().int().nonnegative(),
     snapped: z.number().int().nonnegative(), dropped: z.number().int().nonnegative() }),
 });
 

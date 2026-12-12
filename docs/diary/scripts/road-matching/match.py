@@ -35,6 +35,7 @@ class Graph:
         self.mode = mode
         self.xy = {}                 # node -> (lat, lon)
         self.adj = {}                # node -> [(to, cost, length)]
+        self.cycle_fallback = set()  # edge indices using vehicle permissions
         self.edges = []              # (u, v, length, weight, fwd_ok, back_ok)
         self.grid = {}               # (ci, cj) -> [edge index]
 
@@ -50,7 +51,9 @@ class Graph:
                 if not os.path.exists(f):
                     continue
                 z = np.load(f)
-                for (u, v), (la, oa, lb, ob), ln, w, ow in zip(z["uv"], z["coords"], z["length"], z["w"], z["oneway"]):
+                fallback = z["cycle_fallback"] if "cycle_fallback" in z else None
+                rows = zip(z["uv"], z["coords"], z["length"], z["w"], z["oneway"])
+                for i, ((u, v), (la, oa, lb, ob), ln, w, ow) in enumerate(rows):
                     # Older tile sets have the shared motor and foot weights.
                     column = m["col"] if m["col"] < len(w) else (2 if len(w) >= 3 else 0)
                     wt = float(w[column])
@@ -62,6 +65,8 @@ class Graph:
                     seen.add((u, v))
                     fwd = (ow != -1) or not m["oneway"]
                     back = (ow == 0) or not m["oneway"]
+                    if mode == "cycle" and (len(w) < 4 or (fallback is not None and fallback[i])):
+                        g.cycle_fallback.add(len(g.edges))
                     g.add_edge(u, v, (float(la), float(oa)), (float(lb), float(ob)), float(ln), wt, fwd, back)
         return g
 
@@ -103,14 +108,14 @@ class Graph:
         return [{"edge": k, "dist": d, "f": f, "pt": pt} for k, (d, f, pt) in best]
 
     def route(self, a, b, limit):
-        """候補 a から候補 b への最短経路（重み付き）。(実際の長さ, 座標の列) か None。"""
+        """候補 a から候補 b への最短経路（重み付き）。(実際の長さ, 座標の列, 自転車で車両用の辺を使用) か None。"""
         ua, va, la, wa, fa, ba = self.edges[a["edge"]]
         ub, vb, lb, wb, fb, bb = self.edges[b["edge"]]
         if a["edge"] == b["edge"]:
             if b["f"] >= a["f"] and fa:
-                return (b["f"] - a["f"]) * la, [a["pt"], b["pt"]]
+                return (b["f"] - a["f"]) * la, [a["pt"], b["pt"]], a["edge"] in self.cycle_fallback
             if b["f"] <= a["f"] and ba:
-                return (a["f"] - b["f"]) * la, [a["pt"], b["pt"]]
+                return (a["f"] - b["f"]) * la, [a["pt"], b["pt"]], a["edge"] in self.cycle_fallback
         # 出発：辺の上から両端へ
         start = []
         if fa:
@@ -123,11 +128,12 @@ class Graph:
             goal[ub] = (b["f"] * lb * wb, b["f"] * lb)
         if bb:
             goal[vb] = ((1 - b["f"]) * lb * wb, (1 - b["f"]) * lb)
-        dist, length, prev = {}, {}, {}
+        dist, length, prev, fallback = {}, {}, {}, {}
         pq = []
         for n, c, l in start:
             if c < dist.get(n, 1e18):
                 dist[n], length[n], prev[n] = c, l, None
+                fallback[n] = l > 0 and a["edge"] in self.cycle_fallback
                 heapq.heappush(pq, (c, n))
         best, best_end = 1e18, None
         while pq:
@@ -140,10 +146,11 @@ class Graph:
                 tot = c + goal[n][0]
                 if tot < best:
                     best, best_end = tot, n
-            for m, cw, ln, _ in self.adj.get(n, ()):
+            for m, cw, ln, edge in self.adj.get(n, ()):
                 nc = c + cw
                 if nc < dist.get(m, 1e18):
                     dist[m], length[m], prev[m] = nc, length[n] + ln, n
+                    fallback[m] = fallback[n] or edge in self.cycle_fallback
                     heapq.heappush(pq, (nc, m))
         if best_end is None:
             return None
@@ -152,7 +159,9 @@ class Graph:
             path.append(self.xy[n])
             n = prev[n]
         path.reverse()
-        return length[best_end] + goal[best_end][1], [a["pt"]] + path + [b["pt"]]
+        tail = goal[best_end][1]
+        used_fallback = fallback[best_end] or (tail > 0 and b["edge"] in self.cycle_fallback)
+        return length[best_end] + tail, [a["pt"]] + path + [b["pt"]], used_fallback
 
 def match(g, points, mode="motor"):
     m = MODES[mode]
@@ -219,6 +228,7 @@ def match(g, points, mode="motor"):
                 else:
                     ok = ok and (gc < SHORT or m["speed"][0] <= v <= m["speed"][1])
             segments.append({"kind": "road" if ok else "gap", "i": a[0], "j": b[0],
+                             "cycle_fallback": bool(ok and r[2]),
                              "coords": r[1] if ok else [a[2], b[2]],
                              "route_m": round(r[0]) if r else None, "line_m": round(gc),
                              "kmh": round((r[0] if r else gc) / dt * 3.6, 1)})
