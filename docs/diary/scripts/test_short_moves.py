@@ -116,3 +116,21 @@ def test_rejections_are_counted_by_diary_mode(tmp_path, monkeypatch):
     enrich(day, tmp_path, tmp_path, stats=stats)
     assert stats["rejected"] == 5
     assert stats["rejected_by_mode"] == {"walk": 1, "cycle": 1, "road": 1, "bike": 2}
+
+
+def test_three_short_matches_and_two_long_gaps_count_as_sixty_percent():
+    # About 30 m matched and 2 km unmatched. The threshold counts intervals.
+    import sys
+    from diary_routes import HERE, accepted
+    directory = str(HERE / "road-matching")
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    path = [[1, y] for y in (1, 1.0001, 1.0002, 1.0003, 1.0093, 1.0183)]
+    points = [(i * 60, y, x, 10) for i, (x, y) in enumerate(path)]
+    result = {"offsets": [2, 3, 4, 5], "basis": {"road": 3, "gap": 2},
+              "geometry": [{"kind": "road" if i < 3 else "gap", "coords": path[i:i+2]}
+                           for i in range(5)]}
+    assert accepted(result, points, "foot", path)
+    result["geometry"][2]["kind"] = "gap"
+    result["basis"] = {"road": 2, "gap": 3}
+    assert not accepted(result, points, "foot", path)
