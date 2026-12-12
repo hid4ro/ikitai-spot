@@ -90,3 +90,61 @@ test("concurrent retries retain one ledger section and skip unknown confidence",
     expect(await db.select().from(schema.riddenLineSections)).toHaveLength(0);
   } finally {client.close();}
 });
+
+const second = "2035-02-02", third = "2035-02-03";
+function dailyRide(day: string) {
+  const item = ride({...outbound, offMaster:undefined});
+  return {...item, start:item.start.replace(date,day), end:item.end.replace(date,day)};
+}
+
+for (const seeded of [false,true]) {
+  test(`concurrent dates share a ${seeded ? "previously recorded" : "new"} section through cancellation`,async()=>{
+    const {client,db}=await database();
+    try {
+      const save=(day:string, cancel=false)=>syncRail(db,{date:day,items:cancel ? [] : [dailyRide(day)]},[line],rules);
+      const check=async (...days:string[])=>{
+        const sections=await db.select().from(schema.riddenLineSections);
+        expect(sections).toHaveLength(1);
+        expect(sections[0]!.diaryDates?.slice().sort()).toEqual(days);
+        expect(sections[0]!.diaryDate).toBe(sections[0]!.diaryDates![0]!);
+      };
+      if (seeded) await save(date);
+      await Promise.all([save(second),save(third)]);
+      if (seeded) {
+        await check(date,second,third);
+        await save(date,true);
+      }
+      await check(second,third);
+      await save(second,true);
+      await check(third);
+      await Promise.all([save(third,true),save(second)]);
+      await check(second);
+      await save(third);
+      await Promise.all([save(second,true),save(third,true)]);
+      expect(await db.select().from(schema.riddenLineSections)).toHaveLength(0);
+    } finally { client.close(); }
+  });
+}
+
+test("retry after diary upsert succeeds but the section write fails",async()=>{
+  const {client,db}=await database();
+  try {
+    const items=[dailyRide(date)];
+    const save=async ()=>{
+      await db.insert(schema.diaryEntries).values({date,items,markdown:"original"})
+        .onConflictDoUpdate({target:schema.diaryEntries.date,set:{items}});
+      await syncRail(db,{date,items},[line],rules);
+    };
+    await client.execute(`CREATE TRIGGER fail_section BEFORE INSERT ON ridden_line_sections
+      BEGIN SELECT RAISE(ABORT, 'simulated ledger failure'); END`);
+    await expect(save()).rejects.toThrow();
+    expect(await db.select().from(schema.diaryEntries)).toHaveLength(1);
+    expect(await db.select().from(schema.riddenLineSections)).toHaveLength(0);
+    await client.execute("DROP TRIGGER fail_section");
+    await save();
+    await save();
+    expect(await db.select().from(schema.diaryEntries)).toHaveLength(1);
+    expect(await db.select().from(schema.riddenLines)).toMatchObject([{rideState:"partial"}]);
+    expect(await db.select().from(schema.riddenLineSections)).toMatchObject([{diaryDate:date,diaryDates:[date]}]);
+  } finally { client.close(); }
+});

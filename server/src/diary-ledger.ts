@@ -9,7 +9,8 @@ import type { DiaryDB } from "./diary-rail";
 import { riddenLines as lines, riddenLineSections as sections } from "./schema";
 
 type Row=typeof lines.$inferSelect;
-type Section=typeof sections.$inferSelect;
+// Evaluate against the row SQLite locks, including legacy single-date sources.
+const dates = sql`coalesce(${sections.diaryDates}, json_array(${sections.diaryDate}))`;
 export type Ride={id:string;name:string;from:string;to:string;fromName:string;toName:string;via:string[]};
 type Direction="inner"|"outer"|null;
 type Pair={fromStationId:string;toStationId:string;direction:Direction};
@@ -41,7 +42,7 @@ export async function ledgerChanges(db:DiaryDB,date:string,rides:Ride[],policy=r
   const changes:BatchItem<"sqlite">[]=[];
   const keep=new Set<number>();
   const added=new Map<number,Pair[]>();
-  const sources=(s:Section)=>s.diaryDates ?? (s.diaryDate ? [s.diaryDate] : []);
+  const hasDate=sql`exists (select 1 from json_each(${dates}) where value = ${date})`;
   for(const ride of rides) {
     const pair=policy.validate(ride);
     if(!pair) continue;
@@ -65,31 +66,39 @@ export async function ledgerChanges(db:DiaryDB,date:string,rides:Ride[],policy=r
     const existing=saved.find(s=>s.riddenLineId===riddenLineId && policy.same(ride.id,
       {...s,direction:s.direction as Direction},pair));
     if(existing) {
-      if(keep.has(existing.id)) continue;
+      if(!existing.diaryDate || keep.has(existing.id)) continue;
       keep.add(existing.id);
-      if(existing.diaryDate && !sources(existing).includes(date)) {
-        changes.push(db.update(sections).set({diaryDates:[...sources(existing),date]}).where(eq(sections.id,existing.id)));
-      }
-    } else {
-      const pairs=added.get(riddenLineId) ?? [];
-      if(pairs.some(p=>policy.same(ride.id,p,pair))) continue;
-      added.set(riddenLineId,[...pairs,pair]);
-      const flip=pair.fromStationId!==ride.from;
-      changes.push(db.insert(sections).values({...pair,riddenLineId,diaryDate:date,diaryDates:[date],
-        recordedServiceId:ride.id,fromStationName:flip?ride.toName:ride.fromName,toStationName:flip?ride.fromName:ride.toName})
-        .onConflictDoNothing());
     }
+    const pairs=added.get(riddenLineId) ?? [];
+    if(pairs.some(p=>policy.same(ride.id,p,pair))) continue;
+    added.set(riddenLineId,[...pairs,pair]);
+    // Reuse the stored orientation. A concurrent cancellation may have just
+    // removed the last source, in which case this must insert again.
+    const key=existing ?? pair;
+    const flip=key.fromStationId!==ride.from;
+    changes.push(db.insert(sections).values({
+      riddenLineId,fromStationId:key.fromStationId,toStationId:key.toStationId,direction:key.direction,
+      diaryDate:date,diaryDates:[date],recordedServiceId:ride.id,
+      fromStationName:flip?ride.toName:ride.fromName,toStationName:flip?ride.fromName:ride.toName,
+    }).onConflictDoUpdate({
+      target:[sections.riddenLineId,sections.fromStationId,sections.toStationId,sql`coalesce(direction, '')`],
+      set:{diaryDates:sql`json_insert(${dates}, '$[#]', ${date})`},
+      setWhere:and(isNotNull(sections.diaryDate),sql`not ${hasDate}`),
+    }));
     if(row.rideState==="unknown") {
       changes.push(db.update(lines).set({rideState:"partial"}).where(and(eq(lines.id,riddenLineId),eq(lines.rideState,"unknown"))));
     }
   }
   for(const section of saved) {
     if(rows.some(r=>r.id===section.riddenLineId && r.rideState==="full")) continue;
-    if(!section.diaryDate || !sources(section).includes(date) || keep.has(section.id)) continue;
-    const remaining=sources(section).filter(d=>d!==date);
-    const where=and(eq(sections.id,section.id),isNotNull(sections.diaryDate));
-    changes.push(remaining.length ? db.update(sections).set({diaryDate:remaining[0],diaryDates:remaining}).where(where)
-      : db.delete(sections).where(where));
+    if(!section.diaryDate || keep.has(section.id) ||
+      !(section.diaryDates ?? [section.diaryDate]).includes(date)) continue;
+    const where=and(eq(sections.id,section.id),isNotNull(sections.diaryDate),hasDate);
+    const remaining=sql`(select json_group_array(value) from json_each(${dates}) where value <> ${date})`;
+    // Both statements run in syncRail's atomic batch. Never drop another date
+    // added after the snapshot, or a section since adopted by hand.
+    changes.push(db.delete(sections).where(and(where,sql`json_array_length(${remaining}) = 0`)),
+      db.update(sections).set({diaryDate:sql`json_extract(${remaining}, '$[0]')`,diaryDates:remaining}).where(where));
   }
   return changes;
 }
